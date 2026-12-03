@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/fireharp/pace/compare/v0.3.0...v0.3.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* rank growing apps during critical macOS pressure ([c09c10f](https://github.com/fireharp/pace/commit/c09c10f049b0dde0172fdf8d09edbfecb29204b9))
+
 ## [0.3.0](https://github.com/fireharp/pace/compare/v0.2.1...v0.3.0) (2026-12-03)
 
 
