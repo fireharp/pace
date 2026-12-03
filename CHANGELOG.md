@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/fireharp/pace/compare/v0.2.1...v0.3.0) (2026-12-03)
+
+
+### Features
+
+* handle macOS memory exhaustion and export replayable incident briefs ([2cae143](https://github.com/fireharp/pace/commit/2cae143995f99835432661979f11cac6f53ae661))
+* handle macOS memory exhaustion and export replayable incident briefs ([a8c5e99](https://github.com/fireharp/pace/commit/a8c5e996c9eedc462b522186b43edb0c17d31ba1))
+
 ## [0.2.1](https://github.com/fireharp/pace/compare/v0.2.0...v0.2.1) (2026-11-24)
 
 
