@@ -59,6 +59,8 @@ type Params struct {
 	CompressedWarnPermille int64 `json:"compressed_warn_permille,omitempty"`  // warn when the compressor holds this much of RAM
 	CompressedCritPermille int64 `json:"compressed_crit_permille,omitempty"`  // with a recent kernel critical: critical
 	SwapDiskCritFreeBytes  int64 `json:"swap_disk_crit_free_bytes,omitempty"` // swap volume free below this: critical (warn below 2x)
+	// Record this ranking rule in new logs so old decisions still replay exactly.
+	RankGrowthAtFullSwap bool `json:"rank_growth_at_full_swap,omitempty"`
 
 	// WarnPressureNotifyOnly pauses admission at warn without escalating pressure enforcement.
 	WarnPressureNotifyOnly bool `json:"warn_pressure_notify_only,omitempty"`

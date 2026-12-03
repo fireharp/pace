@@ -53,12 +53,22 @@ func (g *UnitGrowth) Annotate(in Inputs) Inputs {
 	return in
 }
 
-// Critical macOS pressure with substantial swap use warrants counting more
-// than the reclaimable RAM estimate alone suggests.
+// Substantial, nearly full allocated swap is enough to prefer growing groups
+// during live critical macOS pressure. Keep the older, higher bar for raising
+// the amount of memory the critical round tries to free.
 func (c *stepCtx) prioritiseGrowth() bool {
 	if c.level != proto.LevelCritical || !c.p.UseKernelLevel || c.in == nil {
 		return false
 	}
 	m := c.in.Machine
-	return m.KernelLevel >= 4 && m.TotalBytes > 0 && m.SwapUsed >= m.TotalBytes-m.TotalBytes/10
+	if m.KernelLevel < 4 || m.TotalBytes <= 0 {
+		return false
+	}
+	return c.swapNearRAM() || (c.p.RankGrowthAtFullSwap && m.SwapTotal > 0 &&
+		m.SwapUsed >= m.TotalBytes/5*2 && m.SwapUsed >= m.SwapTotal-m.SwapTotal/10)
+}
+
+func (c *stepCtx) swapNearRAM() bool {
+	m := c.in.Machine
+	return m.SwapUsed >= m.TotalBytes-m.TotalBytes/10
 }

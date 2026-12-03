@@ -105,7 +105,7 @@ func (c *stepCtx) deficit() int64 {
 			d = e
 		}
 	}
-	if c.prioritiseGrowth() {
+	if c.prioritiseGrowth() && c.swapNearRAM() {
 		for _, target := range c.targets {
 			if target.growth > 0 && target.used >= c.p.MinVictimBytes {
 				d = max(d, c.in.Machine.TotalBytes/20)
