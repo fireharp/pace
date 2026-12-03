@@ -57,7 +57,7 @@ func TestMemLevel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, in := base()
 			tc.mod(&p, &in)
-			eq(t, "level", memLevel(&p, &in), tc.want)
+			eq(t, "level", memLevel(&p, 0, &in), tc.want)
 		})
 	}
 }
@@ -160,6 +160,25 @@ func TestLearnHelpers(t *testing.T) {
 		{[]string{"/usr/local/bin/go", "test", "./..."}, "go test"},
 		{[]string{"npm", "", "--silent", "run", "build"}, "npm run"},
 		{[]string{"./x.sh", "-v", "--", "deploy"}, "x.sh deploy"},
+		// Never a secret: a secret-named flag's value, a secret variable.
+		{[]string{"mysql", "--password", "correcthorse", "db"}, "mysql db"},
+		{[]string{"mysql", "--password=correcthorse", "db"}, "mysql db"},
+		{[]string{"deploy", "--api-key", "k1", "--token", "t2", "prod"}, "deploy prod"},
+		{[]string{"x", "--token", "-v", "run"}, "x run"}, // no value: the next is a flag
+		{[]string{"mysql", "--password", "correcthorse"}, "mysql"},
+		{[]string{"env", "PGPASSWORD=hunter2", "psql", "db"}, "env psql"},
+		{[]string{"env", "LANG=C", "make"}, "env LANG=C"},
+		{[]string{"git", "log", "--author", "bob"}, "git log"},
+		// A switch that only names a secret word takes no value.
+		{[]string{"codex", "--dangerously-bypass-approvals-and-sandbox", "exec", "fix the bug"}, "codex exec"},
+		{[]string{"psql", "--no-password", "mydb"}, "psql mydb"},
+		{[]string{"curl", "--anyauth", "https://x"}, "curl https://x"},
+		{[]string{"jest", "--passWithNoTests", "src/foo"}, "jest src/foo"},
+		{[]string{"git", "--author", "bob", "commit"}, "git bob"},
+		{[]string{"docker", "--password-stdin", "login"}, "docker login"},
+		{[]string{"ansible-playbook", "--ask-pass", "site.yml"}, "ansible-playbook site.yml"},
+		{[]string{"curl", "--oauth2-bearer", "tok", "https://x"}, "curl https://x"},
+		{[]string{"x", "--authToken", "tok", "run"}, "x run"},
 	} {
 		eq(t, "DeriveKey", DeriveKey(tc.argv), tc.want)
 	}

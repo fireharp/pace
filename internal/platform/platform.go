@@ -29,6 +29,24 @@ type Machine struct {
 	NCPU         int   `json:"ncpu"`
 	// DiskFreeBytes is the minimum free space over the configured paths (-1 if none).
 	DiskFreeBytes int64 `json:"disk_free_bytes"`
+
+	// macOS memory-exhaustion signals ("out of application memory"); zero
+	// means unknown or never (Linux, fake). See hoststat_darwin.go.
+	//
+	// CompressedBytes is the memory the compressor holds, uncompressed,
+	// whether its segments are in RAM or swapped out.
+	CompressedBytes int64 `json:"compressed_bytes,omitempty"`
+	// SwapDiskFreeBytes is the free space on the volume that holds the swap
+	// files: macOS grows swap a file at a time, until that volume is full.
+	SwapDiskFreeBytes int64 `json:"swap_disk_free_bytes,omitempty"`
+	// LowSwapMS is when the kernel last said it is out of paging space
+	// (NOTE_MEMORYSTATUS_LOW_SWAP, the note behind macOS' "Your system has
+	// run out of application memory" dialog), unix ms.
+	LowSwapMS int64 `json:"low_swap_ms,omitempty"`
+	// KernelCritMS is when the kernel's memory pressure was last critical
+	// (its note, or KernelLevel 4 in a sample), unix ms. Critical pressure
+	// can come and go between two samples.
+	KernelCritMS int64 `json:"kernel_crit_ms,omitempty"`
 }
 
 // Proc is one process of the governed user.

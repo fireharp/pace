@@ -147,6 +147,18 @@ type Status struct {
 	Load1Milli    int64  `json:"load1_milli"`
 	NCPU          int    `json:"ncpu"`
 	DiskFreeBytes int64  `json:"disk_free_bytes"`
+	// SwapTotalBytes is the swap allocated now (macOS grows it on demand).
+	SwapTotalBytes int64 `json:"swap_total_bytes"`
+	// CompressedBytes is what the macOS compressor holds, uncompressed, in
+	// RAM or swapped out (0 = unknown, e.g. Linux).
+	CompressedBytes int64 `json:"compressed_bytes,omitempty"`
+	// RAMBytes is the machine's physical memory (0 = unknown or an older
+	// daemon). capacity_bytes is the planning capacity, which a capacity
+	// override or a container limit makes differ from RAM.
+	RAMBytes int64 `json:"ram_bytes,omitempty"`
+	// Exhaustion reports macOS "out of application memory" signals; nil
+	// when none holds and none was seen in the last 15 minutes.
+	Exhaustion *Exhaustion `json:"exhaustion,omitempty"`
 
 	Admitting            bool           `json:"admitting"`
 	NotAdmittingReasons  []string       `json:"not_admitting_reasons,omitempty"`
@@ -168,4 +180,24 @@ type Status struct {
 	RecentAlerts []Event  `json:"recent_alerts,omitempty"`
 	Faults       []string `json:"faults,omitempty"` // e.g. sampler errors, log gaps
 	Notes        []string `json:"notes,omitempty"`  // platform limits, e.g. what UNTHROTTLED cannot undo
+}
+
+// Exhaustion is macOS "out of application memory" in status: the compressor
+// and swap can take no more although avail_bytes (reclaimable RAM) may
+// still look large.
+type Exhaustion struct {
+	// Active: a signal holds now; Level is what it adds to pressure.
+	Active  bool     `json:"active"`
+	Level   string   `json:"level"`             // normal|warn|critical
+	Reasons []string `json:"reasons,omitempty"` // Exhaust* constants
+	Msg     string   `json:"msg"`               // one human line
+	// LastLowSwapTS / LastKernelCriticalTS: when the kernel last said it
+	// is out of paging space / under critical pressure (unix ms, 0 = not
+	// in the last 15 minutes).
+	LastLowSwapTS        int64 `json:"last_low_swap_ts,omitempty"`
+	LastKernelCriticalTS int64 `json:"last_kernel_critical_ts,omitempty"`
+	SwapDiskFreeBytes    int64 `json:"swap_disk_free_bytes,omitempty"`
+	// Would says what the governor does about it in this mode: in observe
+	// and warn-only mode, what enforce mode would do.
+	Would string `json:"would,omitempty"`
 }

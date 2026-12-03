@@ -50,6 +50,8 @@ func (r Resolved) Describe() string {
 	row("logs", "%s (rotate at %s, keep %d, heartbeat %s)", r.LogDir, by(r.LogMaxBytes), r.LogKeep, ms(r.HeartbeatMS))
 	row("pressure", "warn when available < %s, critical < %s; PSI warn some10 >= %s, critical full10 >= %s",
 		pm(p.WarnAvailPermille), pm(p.CritAvailPermille), pm(p.PSIWarn10), pm(p.PSICrit10))
+	row("exhaustion", "macOS out of application memory: warn when the compressor holds >= %s RAM; critical on a kernel low-swap note, a kernel critical within %s with >= %s RAM compressed, or < %s free on the swap volume while memory is short",
+		xRAM(p.CompressedWarnPermille), ms(p.ExhaustHoldMS), xRAM(p.CompressedCritPermille), by(p.SwapDiskCritFreeBytes))
 	row("budgets", "warn at %s of budget, kill above budget +%s", pm(p.BudgetWarnPermille), pm(p.TolerancePermille))
 	if r.Platform != "darwin" {
 		row("hard cap", "%s (linux job containers: memory.max = budget +%s in enforce mode)", onoff(r.HardCap), pm(p.TolerancePermille))
@@ -102,4 +104,9 @@ func (r Resolved) Describe() string {
 	tw.Flush()
 	fmt.Fprintf(&b, "hash %s\n", r.Hash)
 	return b.String()
+}
+
+// xRAM formats a permille multiple of RAM as "1.75x".
+func xRAM(pm int64) string {
+	return fmt.Sprintf("%d.%02dx", pm/1000, pm%1000/10)
 }

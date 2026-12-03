@@ -52,6 +52,10 @@ struct PaceStatus: Decodable {
     let availBytes: Int64?
     let headroomBytes: Int64?
     let swapUsedBytes: Int64?
+    let swapTotalBytes: Int64?
+    let compressedBytes: Int64?
+    let ramBytes: Int64?
+    let exhaustion: Exhaustion?
     let load1Milli: Int64?
     let ncpu: Int?
     let admitting: Bool?
@@ -81,6 +85,103 @@ struct PaceStatus: Decodable {
 
 /// How long an alert stays in the menu bar after it happened.
 let alertHoldSeconds = 120.0
+
+/// The compressor ratio in the daemon's exhaustion msg ("2.03x" from
+/// "75G compressed or swapped (2.03x RAM)"), nil when msg has none.
+func compressorRatio(_ msg: String?) -> String? {
+    guard let m = msg, let r = m.range(of: #"\(([0-9]+\.[0-9]+x) RAM\)"#, options: .regularExpression) else { return nil }
+    return String(m[r].dropFirst().dropLast(" RAM)".count))
+}
+
+/// macOS "out of application memory" as the daemon reports it: the
+/// compressor and swap are full while avail (reclaimable RAM) can still
+/// look like a third of memory is free.
+struct Exhaustion: Decodable {
+    let active: Bool?
+    let level: String?
+    let reasons: [String]?
+    let msg: String?
+    let lastLowSwapTs: Int64?
+    let lastKernelCriticalTs: Int64?
+    let would: String?
+
+    /// A status note, not an alarm: a signal that holds but adds nothing
+    /// alone (a nearly full swap volume: active false, level normal, with
+    /// reasons) and no kernel note behind it. Memory was not exhausted, so
+    /// the card shows a quiet line, not the banner.
+    var isNote: Bool {
+        active != true && (lastLowSwapTs ?? 0) == 0 && (lastKernelCriticalTs ?? 0) == 0
+    }
+}
+
+extension PaceStatus {
+    /// Milliseconds since t by the daemon's clock, nil without t.
+    func since(_ t: Int64?) -> Double? {
+        guard let t = t, t > 0 else { return nil }
+        return Double((ts ?? Int64(Date().timeIntervalSince1970 * 1000)) - t)
+    }
+
+    /// The exhaustion level to alert on: what holds now, or a kernel
+    /// low-swap (2) or critical (1) note of the last alertHoldSeconds, so a
+    /// blip between two polls still shows.
+    var exhaustRank: Int {
+        guard let ex = exhaustion else { return 0 }
+        var r = ex.active == true ? pressureRank(ex.level) : 0
+        if let d = since(ex.lastLowSwapTs), d <= alertHoldSeconds * 1000 { r = 2 }
+        if let d = since(ex.lastKernelCriticalTs), d <= alertHoldSeconds * 1000 { r = max(r, 1) }
+        return r
+    }
+
+    /// True when macOS itself says it is (or just was) out of memory.
+    var outOfMemory: Bool { exhaustRank == 2 }
+
+    /// What makes memory exhausted, in short words for a notification
+    /// title: the daemon's reasons while exhaustion holds, plus a kernel
+    /// note of the last alertHoldSeconds (exhaustRank counts those too).
+    var exhaustCauses: [String] {
+        guard let ex = exhaustion else { return [] }
+        var out: [String] = []
+        func add(_ c: String) { if !out.contains(c) { out.append(c) } }
+        for r in ex.active == true ? ex.reasons ?? [] : [] {
+            switch r {
+            case "low_swap": add("out of paging space")
+            case "swap_disk": add("swap cannot grow")
+            case "kernel_critical": add("kernel pressure critical")
+            case "compressor":
+                // The ratio is the daemon's (compressed per RAM, in msg):
+                // capacity_bytes can be a configured capacity, not RAM.
+                add(compressorRatio(ex.msg).map { "compressor at \($0) RAM" } ?? "compressor full")
+            default: add(r)
+            }
+        }
+        if let d = since(ex.lastLowSwapTs), d <= alertHoldSeconds * 1000 { add("out of paging space") }
+        if let d = since(ex.lastKernelCriticalTs), d <= alertHoldSeconds * 1000 { add("kernel pressure critical") }
+        return out
+    }
+
+    /// The notification body for exhaustion: the daemon's line and what
+    /// pace does (or would do) about it. Once exhaustion has ended the
+    /// daemon's msg already says when the kernel said so; only without any
+    /// msg does PaceBar say it itself.
+    var exhaustBody: String {
+        guard let ex = exhaustion else { return "" }
+        let lines = [ex.msg, ex.would].compactMap { $0 }.filter { !$0.isEmpty }
+        if !lines.isEmpty { return lines.joined(separator: "\n") }
+        if let d = since(ex.lastLowSwapTs), d <= alertHoldSeconds * 1000 {
+            return "macOS ran out of application memory \(Int(d / 1000))s ago"
+        }
+        if let d = since(ex.lastKernelCriticalTs), d <= alertHoldSeconds * 1000 {
+            return "kernel memory pressure was critical \(Int(d / 1000))s ago"
+        }
+        return ""
+    }
+
+    /// Share of memory in use by the avail figure (nil without capacity).
+    var usedShare: Double? {
+        guard let cap = capacityBytes, cap > 0 else { return nil }
+        return Double(cap - (availBytes ?? 0)) / Double(cap)
+    }
+}
 
 struct Job: Decodable {
     let id: String
@@ -177,15 +278,40 @@ func pressureRank(_ p: String?) -> Int {
 /// Memory in use at which PaceBar calls it a warning.
 let memWarnUsed = 0.8
 
-/// The memory level PaceBar alerts on: 2 at critical pressure, 1 once 80 %
-/// of memory is in use, else 0. The daemon's own "warn" also follows the
-/// kernel's pressure level, which macOS raises with half the memory free
-/// (swap filling up); that alone is shown in the panel, not as an alert.
+/// The memory level PaceBar alerts on: 2 at critical pressure, else the
+/// exhaustion level (exhaustRank), else 1 once 80 % of memory is in use,
+/// else 0. The daemon's own "warn" also follows the kernel's pressure
+/// level, which macOS raises with half the memory free (swap filling up);
+/// that alone is shown in the panel, not as an alert.
 func memRank(_ s: PaceStatus?) -> Int {
     guard let s = s else { return 0 }
     if pressureRank(s.pressure) == 2 { return 2 }
-    guard let cap = s.capacityBytes, cap > 0 else { return 0 }
-    return Double(cap - (s.availBytes ?? 0)) / Double(cap) >= memWarnUsed ? 1 : 0
+    let ex = s.exhaustRank
+    if ex > 0 { return ex }
+    return (s.usedShare ?? 0) >= memWarnUsed ? 1 : 0
+}
+
+/// The notification for memory reaching rank (memRank, > 0), naming its
+/// cause: exhaustion when it accounts for the rank (avail then can look
+/// ample, so its figures are not the point), else critical pressure, else
+/// 80 % in use. exhaustion says the note carries the exhaustion lines, so
+/// no separate exhaustion note is posted for this poll.
+func memAlert(_ s: PaceStatus, rank: Int) -> (title: String, body: String, exhaustion: Bool) {
+    let usage = "headroom \(fmtBytes(s.headroomBytes ?? 0)), \(fmtBytes(s.availBytes ?? 0)) free of \(fmtBytes(s.capacityBytes ?? 0))"
+    let over = (s.usedShare ?? 0) >= memWarnUsed
+    if s.exhaustRank >= rank {
+        let causes = s.exhaustCauses
+        let title = (rank == 2 ? "out of application memory" : "memory exhaustion") + (causes.isEmpty ? "" : ": " + causes.joined(separator: ", "))
+        let body = [s.exhaustBody, over ? usage : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        return (title, body, true)
+    }
+    let extra = s.exhaustRank > 0 ? s.exhaustBody : ""
+    let body = [usage, extra].filter { !$0.isEmpty }.joined(separator: "\n")
+    // The exhaustion lines are in this body (a kernel-critical blip at
+    // critical base pressure): the per-kernel-note one would repeat them.
+    let covers = !extra.isEmpty
+    if rank == 2 { return ("memory pressure critical", body, covers) }
+    return ("memory over 80% in use", body, covers)
 }
 
 /// The overall state the icon shows.
@@ -231,8 +357,17 @@ func findPace() -> String? {
     return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
 }
 
-/// Runs pace with args, returning stdout, or an error text. Bounded by timeout.
-func runPace(_ pace: String, _ args: [String], timeout: TimeInterval) -> (Data?, String?) {
+/// What one pace run gave: its stdout, its stderr (trimmed) and its exit
+/// status (nil when it could not be started; err then says why).
+struct PaceRun {
+    let out: Data
+    let err: String
+    let status: Int32?
+}
+
+/// Runs pace with args and collects stdout, stderr and the exit status.
+/// Bounded by timeout.
+func runPaceFull(_ pace: String, _ args: [String], timeout: TimeInterval) -> PaceRun {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: pace)
     p.arguments = args
@@ -240,7 +375,7 @@ func runPace(_ pace: String, _ args: [String], timeout: TimeInterval) -> (Data?,
     p.standardOutput = out
     p.standardError = err
     p.standardInput = FileHandle.nullDevice
-    do { try p.run() } catch { return (nil, "cannot run \(pace): \(error.localizedDescription)") }
+    do { try p.run() } catch { return PaceRun(out: Data(), err: "cannot run \(pace): \(error.localizedDescription)", status: nil) }
     let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
     var outData = Data(), errData = Data()
@@ -252,11 +387,55 @@ func runPace(_ pace: String, _ args: [String], timeout: TimeInterval) -> (Data?,
     p.waitUntilExit()
     killer.cancel()
     _ = g.wait(timeout: .now() + 1)
-    if p.terminationStatus != 0 {
-        let e = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (nil, "pace \(args.joined(separator: " ")) exited \(p.terminationStatus)" + (e.isEmpty ? "" : ": \(e)"))
+    let e = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return PaceRun(out: outData, err: e, status: p.terminationStatus)
+}
+
+/// Runs pace with args, returning stdout, or an error text. Bounded by timeout.
+func runPace(_ pace: String, _ args: [String], timeout: TimeInterval) -> (Data?, String?) {
+    let r = runPaceFull(pace, args, timeout: timeout)
+    guard let st = r.status else { return (nil, r.err) }
+    if st != 0 {
+        return (nil, "pace \(args.joined(separator: " ")) exited \(st)" + (r.err.isEmpty ? "" : ": \(r.err)"))
     }
-    return (outData, nil)
+    return (r.out, nil)
+}
+
+/// One line about a `pace brief --json` run for the panel. pace brief
+/// exits 1 only when it made the brief but could not deliver it: it then
+/// prints the JSON with delivery_error (and the saved path) on stdout. Any
+/// other non-zero exit (202: usage, an unknown --seq, an unreadable log)
+/// means no brief was made.
+func briefResult(_ r: PaceRun) -> String {
+    guard let st = r.status else { return "brief failed: " + r.err }
+    if r.err.contains("unknown command \"brief\"") { return "this pace has no 'brief' command: update pace" }
+    struct Out: Decodable {
+        struct Delivery: Decodable { let to: String?; let detail: String? }
+        let path: String?
+        let delivery: Delivery?
+        let deliveryError: String?
+        enum CodingKeys: String, CodingKey { case path, delivery, deliveryError = "delivery_error" }
+    }
+    let o = try? JSONDecoder().decode(Out.self, from: r.out)
+    if st == 1, let o = o, let e = o.deliveryError, !e.isEmpty {
+        if let p = o.path, !p.isEmpty {
+            return "brief saved, not sent: \(e). " + (o.delivery?.to == "clipboard" ? "It is at \(p)" : "Try Copy brief; it is at \(p)")
+        }
+        return "brief made but not sent or saved: " + e
+    }
+    if st != 0 {
+        // stderr's first line, without the "pace brief: " prefix
+        let line = r.err.split(separator: "\n").first.map(String.init) ?? ""
+        let msg = line.hasPrefix("pace brief: ") ? String(line.dropFirst("pace brief: ".count)) : line
+        return "brief failed (exit \(st))" + (msg.isEmpty ? "" : ": " + msg)
+    }
+    guard let o = o else { return "brief made (no details)" }
+    switch o.delivery?.to {
+    case "desktop": return "opened in Claude Desktop: press Enter in the new session to start"
+    case "cli": return "opened in Claude Code: press Enter to start"
+    case "clipboard": return "brief copied: paste it into a new agent session"
+    default: return o.delivery?.detail ?? "brief saved at \(o.path ?? "?")"
+    }
 }
 
 // MARK: - store
@@ -331,12 +510,30 @@ final class FleetStore: ObservableObject {
         for m in ms {
             let rank = m.isLive ? memRank(m.status) : (lastPressure[m.name] ?? 0)
             let before = lastPressure[m.name] ?? 0
-            if notify && !first && m.isLive && rank > before {
-                let s = m.status
-                Notifier.shared.post(title: "\(m.name): memory \(rank == 2 ? "critical" : "over 80% in use")",
-                                     body: "headroom \(fmtBytes(s?.headroomBytes ?? 0)), \(fmtBytes(s?.availBytes ?? 0)) free of \(fmtBytes(s?.capacityBytes ?? 0))")
+            var exhaustNoted = false  // this poll's memory note already names exhaustion
+            if notify && !first && m.isLive && rank > before, let s = m.status {
+                let a = memAlert(s, rank: rank)
+                Notifier.shared.post(title: "\(m.name): \(a.title)", body: a.body)
+                exhaustNoted = a.exhaustion
             }
             lastPressure[m.name] = rank
+            if m.isLive, let s = m.status, let ex = s.exhaustion {
+                // once per kernel note, and once when exhaustion turns critical
+                var keys: [String] = []
+                if let t = ex.lastLowSwapTs, t > 0 { keys.append("lowswap|\(t)") }
+                if let t = ex.lastKernelCriticalTs, t > 0 { keys.append("kcrit|\(t)") }
+                if ex.active == true && ex.level == "critical" { keys.append("crit|" + (ex.reasons ?? []).joined(separator: ",")) }
+                let fresh = keys.filter { !seenWarnings.contains("\(m.name)|ex|" + $0) }
+                for k in fresh { seenWarnings.insert("\(m.name)|ex|" + k) }
+                if notify && !first && !fresh.isEmpty && !exhaustNoted {
+                    let causes = s.exhaustCauses
+                    Notifier.shared.post(title: "\(m.name): " + (s.outOfMemory || ex.level == "critical" ? "out of application memory" : "memory exhaustion")
+                                             + (causes.isEmpty ? "" : ": " + causes.joined(separator: ", ")),
+                                         body: s.exhaustBody)
+                }
+            } else if m.isLive {
+                seenWarnings = seenWarnings.filter { !$0.hasPrefix("\(m.name)|ex|crit|") }
+            }
             let prevState = lastState[m.name]
             if notify && !first && m.state == "pace-down" && prevState != "pace-down" {
                 Notifier.shared.post(title: "\(m.name): pace is not answering", body: m.error ?? "the daemon did not answer")
@@ -362,6 +559,27 @@ final class FleetStore: ObservableObject {
         let img = menuBarImage(style, pace == nil ? [] : barItems(machines), dark: menuBarIsDark())
         img.accessibilityDescription = "Pace: " + barSummary(barItems(machines))
         return img
+    }
+
+    /// The result of the last "Send to agent" / "Copy brief" click.
+    @Published var briefNote: String?
+    @Published var briefing = false
+
+    /// Runs `pace brief --at auto --to <to>`: it collects what pace saw
+    /// around now or the last alerts into a Markdown brief (saved in the log
+    /// dir) and opens a new Claude Code session with it prefilled (auto) or
+    /// copies it (clipboard). Nothing is sent until the user presses Enter.
+    func sendBrief(to: String) {
+        guard let pace = pace, !briefing else { return }
+        briefing = true
+        briefNote = to == "clipboard" ? "copying brief…" : "making brief…"
+        Task.detached {
+            let note = briefResult(runPaceFull(pace, ["brief", "--at", "auto", "--to", to, "--json"], timeout: 60))
+            await MainActor.run {
+                self.briefing = false
+                self.briefNote = note
+            }
+        }
     }
 
     func openTerminal(_ command: String) {
@@ -449,6 +667,7 @@ struct BarAlert: Equatable {
     var symbol: String? {
         if what.contains("DOWN") { return "bolt.slash.fill" }
         if what.contains("KILL") { return "xmark.octagon.fill" }
+        if what.contains("OOM") { return "memorychip.fill" }
         return nil // a heavy "!"
     }
     var fill: NSColor { severe ? .systemRed : .systemOrange }
@@ -500,6 +719,7 @@ func barAlert(_ m: Machine) -> BarAlert? {
     func add(_ r: String) { if !what.contains(r) { what.append(r) } }
     let rank = memRank(s)
     if rank > 0 { add("MEM"); severe = severe || rank == 2 }
+    if s.outOfMemory { add("OOM"); severe = true }
     for w in s.freshAlerts(within: alertHoldSeconds) {
         // A pressure warning below the 80 % mark is the kernel-level case
         // (see memRank): the panel shows it, the menu bar does not.
@@ -809,6 +1029,9 @@ func recentOnly(_ s: PaceStatus) -> [PaceEvent] {
 
 struct MachineCard: View {
     let m: Machine
+    /// Set on this Mac's card: makes a brief for an agent (to: auto|clipboard).
+    var onBrief: ((String) -> Void)? = nil
+    var briefNote: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -824,10 +1047,23 @@ struct MachineCard: View {
             if let s = m.status {
                 let cap = max(s.capacityBytes ?? 0, 1)
                 let avail = s.availBytes ?? 0
-                MemoryBar(used: Double(cap - avail) / Double(cap), color: pressureColor(s.pressure))
+                if let ex = s.exhaustion, ex.isNote, m.isLive {
+                    // e.g. the swap volume nearly full: a note that stops nothing
+                    Text("note: " + [ex.msg, ex.would].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; "))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                } else if let ex = s.exhaustion, m.isLive || ex.active == true {
+                    ExhaustionBanner(ex: ex, rank: s.exhaustRank, when: exhaustWhen(s))
+                }
+                // Out of application memory: RAM, compressor and swap are all
+                // full, whatever share of RAM avail still counts as reclaimable.
+                MemoryBar(used: s.outOfMemory ? 1 : Double(cap - avail) / Double(cap), color: pressureColor(s.outOfMemory ? "critical" : s.pressure))
                     .opacity(m.isLive ? 1 : 0.45)
-                Text("\(fmtBytes(avail)) free of \(fmtBytes(cap)) · headroom \(fmtBytes(s.headroomBytes ?? 0))" + loadText(s))
+                Text("\(fmtBytes(avail)) avail of \(fmtBytes(cap)) · headroom \(fmtBytes(s.headroomBytes ?? 0))" + loadText(s))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                if let vm = vmText(s) {
+                    Text(vm).font(.system(size: 11)).foregroundStyle(s.exhaustRank > 0 ? Color.orange : Color.secondary)
+                }
                 Text(jobsText(s)).font(.system(size: 11)).foregroundStyle(.secondary)
                 if let top = topText(s) {
                     Text(top).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
@@ -842,6 +1078,9 @@ struct MachineCard: View {
                 }
                 ForEach(Array((s.faults ?? []).prefix(2).enumerated()), id: \.offset) { _, f in
                     Text("fault: " + f).font(.system(size: 10)).foregroundStyle(.red).lineLimit(1)
+                }
+                if let brief = onBrief, m.isSelf == true {
+                    BriefRow(onBrief: brief, note: briefNote, urgent: pressureRank(s.pressure) > 0 || !(s.warnings ?? []).isEmpty || !recentOnly(s).isEmpty)
                 }
             }
             if !m.isLive {
@@ -864,6 +1103,32 @@ struct MachineCard: View {
         case "no-pace": return "pace is not installed there"
         default: return why
         }
+    }
+
+    /// Swap and compressor, which avail does not count (macOS).
+    func vmText(_ s: PaceStatus) -> String? {
+        var parts: [String] = []
+        if let u = s.swapUsedBytes, u > 0 {
+            parts.append("swap \(fmtBytes(u))" + ((s.swapTotalBytes ?? 0) > 0 ? " of \(fmtBytes(s.swapTotalBytes!))" : ""))
+        }
+        // The ratio is per RAM: from ram_bytes, else from the daemon's
+        // exhaustion msg (an older daemon sends no ram_bytes). Never from
+        // capacity_bytes, which can be a configured capacity.
+        if let c = s.compressedBytes, c > 0 {
+            let ratio = (s.ramBytes ?? 0) > 0
+                ? String(format: "%.2fx", Double(c) / Double(s.ramBytes!))
+                : compressorRatio(s.exhaustion?.msg)
+            parts.append("compressed \(fmtBytes(c))" + (ratio.map { " (\($0) RAM)" } ?? ""))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// When the kernel last said so, for the banner.
+    func exhaustWhen(_ s: PaceStatus) -> String? {
+        guard let ex = s.exhaustion else { return nil }
+        if let t = ex.lastLowSwapTs, t > 0 { return "macOS out of paging space \(ago(t))" }
+        if let t = ex.lastKernelCriticalTs, t > 0 { return "kernel pressure critical \(ago(t))" }
+        return nil
     }
 
     func loadText(_ s: PaceStatus) -> String {
@@ -889,6 +1154,41 @@ struct MachineCard: View {
         for u in s.unmanaged ?? [] { items.append((u.comm ?? "?", u.usedBytes ?? 0)) }
         let top = items.sorted { $0.1 > $1.1 }.prefix(3).map { "\($0.0) \(fmtBytes($0.1))" }
         return top.isEmpty ? nil : "top: " + top.joined(separator: ", ")
+    }
+}
+
+/// The loud part of a card: macOS out of application memory (red) or
+/// close to it (orange), what pace does or would do, and when the kernel
+/// last said so.
+struct ExhaustionBanner: View {
+    let ex: Exhaustion
+    let rank: Int
+    let when: String?
+
+    var body: some View {
+        let critical = rank >= 2 || ex.level == "critical"
+        let tint: Color = critical ? .red : .orange
+        VStack(alignment: .leading, spacing: 2) {
+            Label(critical ? "OUT OF APPLICATION MEMORY" : (ex.active == true ? "MEMORY EXHAUSTION" : "MEMORY WAS EXHAUSTED"),
+                  systemImage: "memorychip.fill")
+                .font(.system(size: 11, weight: .heavy)).foregroundStyle(critical ? Color.white : Color.black.opacity(0.85))
+            if let msg = ex.msg, !msg.isEmpty {
+                Text(msg).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(critical ? Color.white : Color.black.opacity(0.85))
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+            if let w = ex.would, !w.isEmpty {
+                Text(w).font(.system(size: 10))
+                    .foregroundStyle(critical ? Color.white.opacity(0.9) : Color.black.opacity(0.75))
+                    .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            }
+            if let w = when {
+                Text(w).font(.system(size: 10)).foregroundStyle(critical ? Color.white.opacity(0.8) : Color.black.opacity(0.6))
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5).fill(tint.opacity(ex.active == true || rank > 0 ? 1 : 0.55)))
     }
 }
 
@@ -933,7 +1233,7 @@ struct PanelView: View {
                 Text("Waiting for pace fleet…").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             ForEach(store.machines) { m in
-                MachineCard(m: m)
+                MachineCard(m: m, onBrief: m.isSelf == true && m.isLive && store.pace != nil ? { store.sendBrief(to: $0) } : nil, briefNote: store.briefNote)
                 Divider()
             }
             if !forImage {
@@ -971,6 +1271,54 @@ struct PanelView: View {
     }
 }
 
+/// "Send to agent" / "Copy brief": hands what pace saw on this Mac to a
+/// coding agent as a brief (`pace brief`).
+struct BriefRow: View {
+    let onBrief: (String) -> Void
+    let note: String?
+    let urgent: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Button { onBrief("auto") } label: {
+                    Label("Send to agent", systemImage: "paperplane.fill")
+                }
+                .buttonStyle(PillButton(color: urgent ? .orange : .accentColor, filled: urgent))
+                .help("Make a brief of what pace saw (now, or the last alerts) and open a new Claude Code session with it prefilled. Nothing is sent until you press Enter.")
+                Button { onBrief("clipboard") } label: {
+                    Label("Copy brief", systemImage: "doc.on.clipboard")
+                }
+                .buttonStyle(PillButton(color: .secondary, filled: false))
+                .help("Copy the brief (Markdown) to paste into any agent")
+                Spacer()
+            }
+            if let n = note {
+                Text(n).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(3)
+                    .textSelection(.enabled).help(n)
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+/// A small capsule button drawn in SwiftUI (it also renders in --render).
+struct PillButton: ButtonStyle {
+    let color: Color
+    let filled: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .labelStyle(.titleAndIcon)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .foregroundStyle(filled ? Color.white : color)
+            .background(Capsule().fill(filled ? color : color.opacity(0.14)))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Capsule())
+    }
+}
+
 // MARK: - app
 
 @main
@@ -1005,7 +1353,7 @@ struct PaceBarMain {
         print("menu bar: \(barSummary(barItems(ms)))")
         for m in ms {
             let s = m.status
-            print("\(m.name)\(m.isSelf == true ? "*" : "") \(m.state) mode=\(s?.mode ?? "-") pressure=\(s?.pressure ?? "-") avail=\(fmtBytes(s?.availBytes ?? 0)) headroom=\(fmtBytes(s?.headroomBytes ?? 0)) seen=\(ago(m.seenMs)) warnings=\(s?.warnings?.count ?? 0) recent_alerts=\(s?.recentAlerts?.count ?? 0)\(m.error.map { " error=\($0)" } ?? "")")
+            print("\(m.name)\(m.isSelf == true ? "*" : "") \(m.state) mode=\(s?.mode ?? "-") pressure=\(s?.pressure ?? "-")\(s?.exhaustion.map { " exhaustion=" + ($0.isNote ? "note" : "\($0.level ?? "-")\($0.active == true ? "" : "(past)")") } ?? "") avail=\(fmtBytes(s?.availBytes ?? 0)) headroom=\(fmtBytes(s?.headroomBytes ?? 0)) seen=\(ago(m.seenMs)) warnings=\(s?.warnings?.count ?? 0) recent_alerts=\(s?.recentAlerts?.count ?? 0)\(m.error.map { " error=\($0)" } ?? "")")
         }
     }
 

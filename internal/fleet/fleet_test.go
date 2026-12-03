@@ -402,3 +402,28 @@ func TestContainerPeerCommand(t *testing.T) {
 		}
 	}
 }
+
+// Exhaustion in the detail view: loud when it adds to pressure, a note when
+// it is past or adds nothing alone (a nearly full swap volume).
+func TestRenderExhaustion(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		ex   proto.Exhaustion
+		want string
+	}{
+		{proto.Exhaustion{Active: true, Level: "critical", Msg: "macOS is out of application memory", Would: "new jobs wait; pace will stop python3.12 (pg:300, 7.0G)"},
+			"  !! memory exhaustion (critical): macOS is out of application memory\n  !! new jobs wait; pace will stop python3.12 (pg:300, 7.0G)\n"},
+		{proto.Exhaustion{Active: false, Level: "normal", Msg: "swap cannot grow: 4.0G free on the swap volume", Would: "nothing is paused or stopped for this alone"},
+			"  note swap cannot grow: 4.0G free on the swap volume; nothing is paused or stopped for this alone\n"},
+		{proto.Exhaustion{Msg: "macOS ran out of application memory 2m0s ago"}, "  note macOS ran out of application memory 2m0s ago\n"},
+	} {
+		s := status("enforce", 9<<30)
+		ex := tc.ex
+		s.Exhaustion = &ex
+		var b bytes.Buffer
+		RenderText(&b, []Machine{{Name: "mbp", Self: true, Via: "socket", State: StateLive, SeenMS: now.UnixMilli(), Status: &s}}, now, true)
+		if out := b.String(); !strings.Contains(out, tc.want) || (tc.ex.Level == "normal" && strings.Contains(out, "!!")) {
+			t.Errorf("text lacks %q:\n%s", tc.want, out)
+		}
+	}
+}

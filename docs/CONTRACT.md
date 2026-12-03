@@ -70,6 +70,7 @@ Other subcommands:
 | `pace status` | 0 ok; 1 `--job` not found; 3 daemon unreachable; 202 usage |
 | `pace watch` | 0 on Ctrl-C or end of stream; 3 daemon unreachable with `--no-reconnect`; 202 usage |
 | `pace replay` | 0 all decisions match; 1 any mismatch; 202 unreadable input or usage |
+| `pace brief` | 0 ok (the daemon being down is not an error: the brief says so); 1 made and saved but not delivered; 202 usage, unknown `--seq` or unreadable `--at` |
 | `pace config check` | 0 valid; 202 invalid |
 | `pace doctor` | 0 nothing failed; 1 at least one FAIL |
 | `pace install`, `pace uninstall`, `pace shims` | 0 ok; 1 failed; 202 usage |
@@ -216,7 +217,10 @@ Some process groups are never a unit, so pace never throttles, freezes or kills 
 | `reserved_bytes` | Sum of running jobs' unconsumed reservations |
 | `headroom_bytes` | What a new job may use now: avail − reserved − reserve |
 | `pressure`, `kernel_level` | `normal`, `warn` or `critical`; the raw kernel level (1/2/4, 0 = unknown) |
-| `swap_used_bytes`, `load1_milli`, `ncpu`, `disk_free_bytes` | Machine signals |
+| `swap_used_bytes`, `swap_total_bytes`, `load1_milli`, `ncpu`, `disk_free_bytes` | Machine signals (macOS allocates swap on demand, so `swap_total_bytes` grows with it) |
+| `compressed_bytes` | macOS: what the memory compressor holds, uncompressed, in RAM or swapped out (absent when unknown). `avail_bytes` does not count it |
+| `ram_bytes` | physical memory (absent from older daemons). The compressor ratio is `compressed_bytes` / `ram_bytes`; `capacity_bytes` differs from RAM under a capacity override or a container limit |
+| `exhaustion` | macOS "out of application memory" (`Exhaustion`, below; absent when nothing holds and no kernel note came in the last 15 minutes). It is folded into `pressure` |
 | `admitting`, `not_admitting_reasons` | Whether a new job of the default class would start now, and if not, why (reason values): `disk`, `pressure` (paused), `slots` (the default class has no free slot), `headroom` (no headroom, or a queued job it would wait behind does not fit) |
 | `suggested_concurrency`, `suggested_by_class` | How many more heavy jobs fit now, overall and per class |
 | `running`, `queued`, `recent` | Lists of `JobStatus` |
@@ -227,6 +231,8 @@ Some process groups are never a unit, so pace never throttles, freezes or kills 
 | `notes` | Standing platform limits: on Linux whether jobs run in cgroup v2 containers (and if not, why), a throttle that `UNTHROTTLED` cannot fully undo, or one that barely slows a job on this machine |
 
 `JobStatus` fields: `id`, `class`, `state` (`queued`, `running` or `done`), `stage` (`throttled`, `frozen`, `terminating` or `killed`), `priority`, `argv`, `pid`, `pgid`, `nprocs`, `estimate_bytes`, `budget_bytes`, `reserved_bytes`, `used_bytes`, `peak_bytes`, `position`, `submit_ts`, `start_ts`, `end_ts`, `exit_code`, `killed_by` (a policy name) and `events`. `stage` and `killed_by` describe only what the governor really did: in `observe` and `warn-only` mode they stay empty (what would have happened is in the INFO "would ..." events and the decision log). `argv` is kept up to 4 KiB; a longer one ends with an `...[argv truncated: N more bytes]` element.
+
+`Exhaustion` fields: `active` (a signal that adds to `pressure` holds now; a `swap_disk` alone is a note: `active` is false, with `reasons` and `msg`), `level` (what it adds to `pressure`: `normal`, `warn` or `critical`; a critical signal pace has already stopped enough for in `enforce` mode counts as `warn` until a newer kernel note, or while the compressor is over `compressed_crit_x`; the answer lasts until `exhaust_hold` passes with no critical signal), `reasons` (`low_swap`: the kernel is out of paging space, the note behind the macOS dialog; `swap_disk`: the swap volume is nearly full, so swap cannot grow: critical below `swap_disk_crit_free` and warn below twice it, but only while avail, the kernel level, PSI or a kernel note is at warn or worse; with only `compressor` it is warn, alone `level` stays `normal`; `kernel_critical`: kernel pressure was critical within `exhaust_hold`, critical with at least `compressed_crit_x` of RAM compressed, else warn; `compressor`: at least `compressed_warn_x` of RAM compressed, warn), `msg` (one human line), `last_low_swap_ts` and `last_kernel_critical_ts` (the kernel's last notes, Unix ms, kept for 15 minutes), `swap_disk_free_bytes`, and `would` (what the governor does about it in this mode; in `observe` and `warn-only`, what `enforce` would do, naming the first victims in the critical ladder's order, as `victim_order` in a brief has it, or a victim already being stopped, or that there is nothing to stop; exhaustion at `warn` stops nothing). A `pressure` INFO line that this state starts names it in `msg`, e.g. `msg="memory pressure critical: macOS is out of application memory (no paging space left)"`.
 
 `UnitStatus` fields: `key` (`pg:<pgid>`), `pgid`, `leader_pid`, `comm`, `nprocs`, `used_bytes`, `start_ts`, `priority` and `stage` (empty for virtual enforcement, as for jobs).
 
@@ -357,6 +363,8 @@ Claude Code:
   {"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"pace: mode=enforce pressure=warn headroom=1.2G suggested_concurrency=1 admitting=false reasons=pressure running=3 queued=1\npace: hint: ..."}}
   ```
 
+  While macOS memory exhaustion holds (status `exhaustion.active`), a line between the two names it: `pace: OUT OF APPLICATION MEMORY: <msg>` at critical, `pace: memory nearly exhausted: <msg>` at warn.
+
   The `pace: hint:` line depends on the mode and says only what that mode does:
 
   | Mode | `warn` | `critical` |
@@ -366,6 +374,8 @@ Claude Code:
   | `observe` | this mode only reports: heavy commands start at once and nothing is queued, refused or stopped | the same, at critical |
 
   For a heavy command it adds `pace: this command is heavy (class=…) and will wait for headroom` (admission is paused at `warn` and above), or in `observe` mode `… this mode (observe) starts it at once, so it adds to the pressure`.
+
+  At `critical` it also adds `pace: brief: '<pace> brief --at now' prints the evidence … as a Markdown brief to hand to a session that fixes the cause`. It does not add the brief itself.
 
   Otherwise it prints nothing.
 
@@ -377,6 +387,87 @@ Codex has no `$CLAUDE_ENV_FILE`, and it passes `shell_environment_policy.set` va
 - Codex runs new hooks only after the user reviews them once (`/hooks` in the Codex CLI).
 
 All hooks always exit 0, never deny or rewrite a command, and finish within about 150 ms even when the daemon is down.
+
+## Agent brief (`pace brief`)
+
+`pace brief` collects what pace observed into a Markdown brief for a coding agent, and delivers it. It reads the decision log (`decisions.jsonl*`, gz included), `alerts.jsonl` and `GET /v1/status`. It never changes the daemon.
+
+**Source.** `--seq N` anchors on record N. Otherwise `--at` does:
+
+- `auto` (the default):
+  - now, when status pressure is not `normal` or `exhaustion.active` is true;
+  - else the first line of the newest burst of severe alerts (WARN, KILLED, FROZEN, THROTTLED, REFUSED, a `policy=` line or `level=critical`; lines under 60 s apart form one burst), when it is under 15 minutes old;
+  - else now.
+- `now`.
+- `last-alert`.
+- A time: `22:40` or `22:40:26` (today, or yesterday if that is in the future), `2026-11-26 22:40[:05]`, RFC 3339, or unix s or ms.
+
+The window is `[anchor − --window (10m), anchor + --after (1m)]`, never past now. The anchor record is the last record at or before the anchor time.
+
+**Markdown sections**, in order:
+
+- the title, then `Task` and `Observation`;
+- `What the data shows` (findings, including a **victim order mismatch** when enforce mode would stop something other than the group that grew most while pressure was critical);
+- `What pace concluded` (status now, including `exhaustion` when the daemon sends it; pace's own lines in the window);
+- `What enforce mode would do` (the what-if run and the victim order);
+- `Evidence` (timeline, largest process groups, jobs, folded alerts, the anchor record trimmed);
+- `Files`, `How to replay`, `Constraints`, `Done when`;
+- `Gaps in the evidence` when something was missing.
+
+The evidence is trimmed in steps until the Markdown fits `--max-chars` (default 12000).
+
+**Files.** Unless `--no-save`, the brief is written to `<log dir>/briefs/brief-<anchor time>.md`. Next to it go `.records.jsonl`, the key records whole (the anchor, the first critical, the highest footprint, the first enforce-mode action of the what-if) for `pace replay`, and `.status.json`. The directory is 0700 and the files are 0600. Each file is written to a temporary name and renamed into place only once all of them are written, so a failed write (a full disk) leaves an earlier brief for the same anchor whole. When a write fails, the temporary files and any files this save created are removed and the brief is rendered again without the `Files` entries for them, so what is printed or delivered names no file that is not there (stderr says `cannot save`).
+
+**Redaction.** Before anything is written or delivered, credential-like strings are replaced by `[REDACTED]`:
+
+- known token formats (`sk-…`, `ghp_…`, `github_pat_…`, `glpat-…`, `xox?-…`, `AKIA…`, `AIza…`, JWTs);
+- `user:password@` in URLs;
+- `Authorization:` and `Bearer` values;
+- flags, keys and `NAME=value` variables named like a secret (password, secret, token, api key, access key, private key, auth, credential, cookie), quoted values included; in an argv array, the element after such a flag;
+- a job key derived from a secret flag's value, as `mysql [REDACTED]` wherever it appears. pace no longer derives such keys (`mysql --password x db` keys as `mysql db`: the value of a flag that takes a secret and a secret-named `NAME=value` are skipped; a switch that only contains a secret word, such as `--no-password`, `--password-stdin`, `--ask-pass`, `--anyauth` or `--dangerously-bypass-approvals-and-sandbox`, takes no value, so `codex --dangerously-bypass-approvals-and-sandbox exec ...` keys as `codex exec`), but keys learned by an older pace (`mysql x`) stay in the state's history for days. The brief rewrites `<command> <value>` for the value of a secret-named flag in any argv it sees (every submit in the window, the status), and a key with no argv in sight when its argument looks like a credential (8+ characters, letters and digits, no `/` or `.`). The removed value alone is not removed from other text (it may be an ordinary word or part of a path).
+
+Residual: an old key whose argv the brief never sees and whose argument does not look like a credential (`mysql correcthorse`, `mysql pw12345`) stays in the records file and `--json` until that history entry ages out.
+
+JSON (`.status.json`, `.records.jsonl`, `--json`) is redacted on its decoded strings and encoded again, never as text, so it stays valid JSON. When redaction changes a replay record, Pace checks the source post-step hash and hashes the redacted post-step state. Replay still compares the recorded output after redaction. An unverifiable source hash or a change to the replayed transition still produces a mismatch.
+
+Live command lines of the listed groups are read with `ps` (off with `--no-cmdlines`), only for leaders that still run under the same name. `ps` drops the quotes, so in those lines a secret's value runs from its first word to the next word that starts with `-`, or to the end (`tool --password my secret phrase --check` keeps `tool --password [REDACTED] --check`; `mysql --password x db` keeps `mysql --password [REDACTED]`).
+
+**Targets (`--to`).** All of them are local; none sends the prompt by itself.
+
+| Target | What it does |
+| --- | --- |
+| `stdout` (default) | prints the Markdown |
+| `desktop` | `open claude://code/new?q=<brief>&folder=<folder>`: a new Claude Code session in Claude Desktop, prompt prefilled. A brief over 13,500 characters (Desktop truncates `q` at about 14,000) goes as a short prompt that points at the saved file, and the whole brief goes to the clipboard. Not saved (`--no-save`, or the save failed): the prompt is the brief's first part, cut to the limit, and says the brief was not saved |
+| `cli` | `open claude-cli://open?q=…&cwd=…`: Claude Code in a terminal (5,000 characters, the same fallback). Needs the handler Claude Code registers after its first interactive session |
+| `clipboard` | `pbcopy` and a notification |
+| `file` | opens the saved brief |
+| `auto` | desktop, else cli, else clipboard (macOS), else file |
+
+Query values are percent-encoded with `%20` for spaces. The folder is `--folder`, else `$PACE_BRIEF_FOLDER`, else the pace source checkout the binary was built from (when it still has `go.mod`), else none: Desktop then asks.
+
+**What-if and victim order.**
+
+- `what_if`: `policy.Step` re-run on every record of the window with `params.mode = enforce`, chained from the first record's state. It lists each target's first signal and the WARN, KILLED, FROZEN and THROTTLED lines. After its first kill it is approximate, because the logged samples that follow still contain what it killed.
+- `victim_order`: `policy.PressureOrder` (the critical ladder's own candidate code, with virtual stages ignored) at the anchor, or at the first critical record. It gives the deficit and the candidates in order, with `chosen` on those enforce mode would stop. Targets already being stopped come first, with `stopping` (and `chosen`), and count toward the deficit, as in the ladder. The head of the order is kept, plus the group that grew most.
+
+**JSON (`--json`).** The fields are:
+
+- `v`, `title`, `generated_ts`, `host`, `version`;
+- `source {kind, anchor_ts, seq, from_ts, to_ts, records, why}`;
+- `observation[]`;
+- `machine {…, min_avail_bytes, max_swap_used_bytes, max_footprint_x_ram, critical_records, exhaustion_level, exhaustion_critical_records, exhaustion_ts, exhaustion_msg}` (exhaustion as the window's records show it; the title says "out of application memory" only when it reached critical there);
+- `timeline[] {ts, seq, kind, pressure, kernel_level, avail_bytes, swap_used_bytes, swap_total_bytes, footprint_x_ram, top, events, why}`;
+- `units[] {key, pgid, comm, used_bytes, nprocs, start_ts, first_bytes, peak_bytes, peak_ts, grow_bytes, cmdline, stage, virtual}`;
+- `jobs[]`;
+- `alerts[] {first_ts, last_ts, count, line, levels}`;
+- `concluded[]`;
+- `status {…, exhaustion_msg, exhaustion_level, exhaustion_would, error}`;
+- `what_if {mode, from_seq, to_seq, steps, actions[], lines[], note, error}`;
+- `victim_order {seq, ts, need_bytes, total, ranked[] {rank, job, class, unit, comm, pgid, used_bytes, priority, start_ms, over_budget, chosen}}`;
+- `findings[]`, `task`, `files[] {path, what}`, `key_records[] {seq, ts, kind, why}`, `replay[]`, `constraints[]`, `done[]`, `notes[]`, `redactions`;
+- `path`, `records_path`, `status_path`;
+- `markdown`, the rendered brief;
+- `delivery {to, whole, detail}` and `delivery_error`, when `--to` is not `stdout`.
 
 ## Fleet view (optional)
 

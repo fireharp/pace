@@ -182,3 +182,67 @@ func TestCmdline(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// Under a capacity override capacity_bytes is not RAM: the compressor
+// ratio uses ram_bytes, and is left out when an older daemon sends none.
+func TestRenderStatusCompressedRatio(t *testing.T) {
+	const gib = int64(1) << 30
+	base := proto.Status{V: 1, Mode: "enforce", Pressure: "normal", CapacityBytes: 32 * gib, CompressedBytes: 115 * gib}
+	withRAM := base
+	withRAM.RAMBytes = 64 * gib
+	var b strings.Builder
+	renderStatus(&b, withRAM)
+	if !strings.Contains(b.String(), "compressed 115.0G (1.80x RAM)") {
+		t.Errorf("with ram_bytes, want the ratio against RAM:\n%s", b.String())
+	}
+	b.Reset()
+	renderStatus(&b, base)
+	if !strings.Contains(b.String(), "compressed 115.0G") || strings.Contains(b.String(), "x RAM") {
+		t.Errorf("without ram_bytes, want no ratio:\n%s", b.String())
+	}
+}
+
+// The 2026-11-26 incident as status now shows it: the exhaustion first and
+// loud, then swap and compressor next to avail, which hid it.
+func TestRenderStatusExhaustion(t *testing.T) {
+	const gib = int64(1) << 30
+	s := proto.Status{
+		V: 1, TS: 1_795_704_937_000, Version: "dev", Platform: "darwin", Mode: "observe", Pressure: "critical",
+		KernelLevel: 2, CapacityBytes: 36 * gib, AvailBytes: 12_600 << 20, ReserveBytes: 5_400 << 20,
+		HeadroomBytes: 7_200 << 20, SwapUsedBytes: 34_500 << 20, SwapTotalBytes: 35 * gib,
+		CompressedBytes: 36 * gib * 21 / 10, RAMBytes: 36 * gib, Admitting: true,
+		Exhaustion: &proto.Exhaustion{
+			Active: true, Level: "critical", Reasons: []string{"kernel_critical", "compressor"},
+			Msg:                  "kernel memory pressure critical 0s ago; 75.6G compressed or swapped (2.10x RAM)",
+			LastKernelCriticalTS: 1_795_704_936_600,
+			Would:                "observe mode only reports: nothing is queued or stopped. Enforce mode would queue new jobs and stop python3.12 (pg:300, 7.0G)",
+		},
+	}
+	var b strings.Builder
+	renderStatus(&b, s)
+	out := b.String()
+	t.Log("\n" + out)
+	for _, want := range []string{
+		"pressure=critical (kernel level 2)\n!! OUT OF APPLICATION MEMORY (critical): kernel memory pressure critical 0s ago; 75.6G compressed or swapped (2.10x RAM)\n",
+		"!! observe mode only reports: nothing is queued or stopped. Enforce mode would queue new jobs and stop python3.12 (pg:300, 7.0G)\n",
+		"swap 33.7G of 35.0G  compressed 75.6G (2.10x RAM)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	s.Exhaustion = &proto.Exhaustion{Msg: "macOS ran out of application memory 2m0s ago", LastLowSwapTS: 1}
+	b.Reset()
+	renderStatus(&b, s)
+	if !strings.Contains(b.String(), "\nnote      macOS ran out of application memory 2m0s ago\n") {
+		t.Errorf("past exhaustion not noted:\n%s", b.String())
+	}
+	// A nearly full swap volume alone adds nothing: a note, not an alarm.
+	s.Exhaustion = &proto.Exhaustion{Active: false, Level: "normal", Reasons: []string{"swap_disk"},
+		Msg: "swap cannot grow: 4.0G free on the swap volume", Would: "nothing is paused or stopped for this alone"}
+	b.Reset()
+	renderStatus(&b, s)
+	if out := b.String(); !strings.Contains(out, "\nnote      swap cannot grow: 4.0G free on the swap volume; nothing is paused or stopped for this alone\n") || strings.Contains(out, "!!") {
+		t.Errorf("swap volume alone not a note:\n%s", out)
+	}
+}

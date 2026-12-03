@@ -195,6 +195,20 @@ func renderDetail(w io.Writer, m Machine, now time.Time) {
 	for _, u := range us {
 		fmt.Fprintf(w, "  outside %-14s %d procs %s\n", clean(u.Comm), u.NProcs, units.FormatBytes(u.UsedBytes))
 	}
+	if ex := s.Exhaustion; ex != nil {
+		if ex.Active && ex.Level != proto.LevelNormal {
+			fmt.Fprintf(w, "  !! memory exhaustion (%s): %s\n", clean(ex.Level), clean(ex.Msg))
+			if ex.Would != "" {
+				fmt.Fprintf(w, "  !! %s\n", clean(ex.Would))
+			}
+		} else {
+			line := ex.Msg
+			if ex.Would != "" {
+				line += "; " + ex.Would
+			}
+			fmt.Fprintf(w, "  note %s\n", clean(line))
+		}
+	}
 	for _, e := range s.Warnings {
 		fmt.Fprintf(w, "  warning %s\n", clean(e.Line()))
 	}

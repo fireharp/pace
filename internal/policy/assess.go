@@ -74,10 +74,37 @@ func thresholds(p *Params, c int64) (warnB, critB int64) {
 	return c * p.WarnAvailPermille / 1000, c * p.CritAvailPermille / 1000
 }
 
-// memLevel computes the memory pressure level from the inputs alone:
-// the max of (avail vs thresholds), the kernel level and PSI (the last two
-// only when UseKernelLevel).
-func memLevel(p *Params, in *Inputs) string {
+// memLevel computes the memory pressure level from the inputs (and the
+// exhaustion answer, see Exhaustion): baseMemLevel, and macOS exhaustion
+// when UseKernelLevel. Admission, status and the pressure INFO lines use it.
+func memLevel(p *Params, answeredMS int64, in *Inputs) string {
+	lvl := baseMemLevel(p, in)
+	if p.UseKernelLevel {
+		lvl = maxLevel(lvl, exhaustion(p, answeredMS, in).Level)
+	}
+	return lvl
+}
+
+// ladderLevel is the level the pressure ladder acts on. Critical exhaustion
+// enforces immediately. A notification-only warning still pauses admission.
+func ladderLevel(p *Params, answeredMS int64, in *Inputs) string {
+	lvl := baseMemLevel(p, in)
+	if p.UseKernelLevel && exhaustion(p, answeredMS, in).Level == proto.LevelCritical {
+		lvl = proto.LevelCritical
+	}
+	return pressureEnforcementLevel(p, lvl)
+}
+
+func pressureEnforcementLevel(p *Params, level string) string {
+	if p.WarnPressureNotifyOnly && level == proto.LevelWarn {
+		return proto.LevelNormal
+	}
+	return level
+}
+
+// baseMemLevel is the max of (avail vs thresholds), the kernel level and
+// PSI (the last two only when UseKernelLevel).
+func baseMemLevel(p *Params, in *Inputs) string {
 	c, avail := capacityAvail(p, in)
 	lvl := proto.LevelNormal
 	if c > 0 {
@@ -107,8 +134,16 @@ func memLevel(p *Params, in *Inputs) string {
 }
 
 // MemLevel is the memory pressure level a Step over in computes (see
-// memLevel). The daemon uses it to decide which unit samples to offer.
-func MemLevel(p Params, in Inputs) string { return memLevel(&p, &in) }
+// memLevel), before any exhaustion answer (so it may say critical where
+// the step says warn). The daemon uses it to decide which unit samples to
+// offer.
+func MemLevel(p Params, in Inputs) string { return memLevel(&p, 0, &in) }
+
+// LadderLevel is the level the pressure ladder acts on at (p, s, in) (see
+// ladderLevel): below MemLevel when only exhaustion at warn holds.
+func LadderLevel(p Params, s State, in Inputs) string {
+	return ladderLevel(&p, s.Pressure.ExhaustAnsweredMS, &in)
+}
 
 // diskLevel compares DiskFreeBytes (-1 = unknown) with the thresholds.
 func diskLevel(p *Params, m *platform.Machine) string {
@@ -249,7 +284,7 @@ func pauseReasons(p *Params, s *State, level, disk string) []string {
 // anything. The daemon calls it with the state returned by the latest Step
 // and that step's inputs.
 func Assess(p Params, s State, in Inputs) Assessment {
-	return assess(&p, &s, &in, memLevel(&p, &in))
+	return assess(&p, &s, &in, memLevel(&p, s.Pressure.ExhaustAnsweredMS, &in))
 }
 
 func assess(p *Params, s *State, in *Inputs, level string) Assessment {

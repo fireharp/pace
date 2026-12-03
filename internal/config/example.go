@@ -59,6 +59,18 @@ const exampleTOML = `## pace configuration: $PACE_CONFIG, else $XDG_CONFIG_HOME/
 ## Linux PSI: memory "some avg10" for warn, "full avg10" for critical.
 # psi_warn_pct = 10.0
 # psi_crit_pct = 5.0
+## macOS "out of application memory": the compressor and swap are full while
+## available memory (reclaimable RAM) can still look fine. Warn when the
+## compressor holds this multiple of RAM; critical when the kernel reports
+## critical pressure (within exhaust_hold) with the second multiple
+## compressed, or when the kernel says it is out of paging space. A swap
+## volume with less than swap_disk_crit_free left ("0" = off) makes memory
+## that is short now (available, kernel level, PSI) critical; with only the
+## compressor it is warn, alone it is only reported.
+# exhaust_hold = "30s"
+# compressed_warn_x = 1.75
+# compressed_crit_x = 2.0
+# swap_disk_crit_free = "5G"
 
 [enforce]
 ## Time between WARN and enforcement (outside critical pressure).

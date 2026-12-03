@@ -72,6 +72,7 @@ func init() {
 		{"hook", "Claude Code and Codex hook handlers", (*cli).cmdHook, false},
 		{"integrate", "wire pace into Claude Code or Codex (hooks)", (*cli).cmdIntegrate, false},
 		{"replay", "re-run decision log records and diff the decisions", (*cli).cmdReplay, false},
+		{"brief", "turn what pace observed into a brief for a coding agent, and send it", (*cli).cmdBrief, false},
 		{"config", "print, check or show an example configuration", (*cli).cmdConfig, false},
 		{"doctor", "check the installation and the daemon", (*cli).cmdDoctor, false},
 		{"version", "print the version", (*cli).cmdVersion, false},

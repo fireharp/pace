@@ -34,6 +34,11 @@ const (
 	defPSIWarnPct   = 10.0
 	defPSICritPct   = 5.0
 
+	defExhaustHold      = "30s"
+	defCompressedWarnX  = 1.75
+	defCompressedCritX  = 2.0
+	defSwapDiskCritFree = "5G"
+
 	defWarnDeadline  = "20s"
 	defGrace         = "5s"
 	defCriticalGrace = "1s"
@@ -229,6 +234,22 @@ func pct(e *errList, key string, v, def float64) float64 {
 	return v
 }
 
+// ramMultiple reads a multiple of RAM (0 = def), between 0.5 and 100.
+func ramMultiple(e *errList, key string, v, def float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		e.add(key, "must be a finite number")
+		return def
+	}
+	if v == 0 {
+		return def
+	}
+	if v < 0.5 || v > 100 {
+		e.add(key, "%v must be between 0.5 and 100 (a multiple of RAM)", v)
+		return def
+	}
+	return v
+}
+
 func permille(p float64) int64 { return int64(math.Round(p * 10)) }
 
 func milli(v float64) int64 { return int64(math.Round(v * 1000)) }
@@ -418,27 +439,38 @@ func (c Config) resolve(totalBytes int64, platform string, env getenvFunc) (Reso
 	}
 	psiWarn := pct(&e, "pressure.psi_warn_pct", c.Pressure.PSIWarnPct, defPSIWarnPct)
 	psiCrit := pct(&e, "pressure.psi_crit_pct", c.Pressure.PSICritPct, defPSICritPct)
+	compWarn := ramMultiple(&e, "pressure.compressed_warn_x", c.Pressure.CompressedWarnX, defCompressedWarnX)
+	compCrit := ramMultiple(&e, "pressure.compressed_crit_x", c.Pressure.CompressedCritX, defCompressedCritX)
+	if compCrit < compWarn {
+		e.add("pressure.compressed_crit_x", "%v must not be less than compressed_warn_x %v", compCrit, compWarn)
+	}
 
 	// Enforcement.
 	en := c.Enforce
 	p := policy.Params{
-		Mode:              mode,
-		CapacityBytes:     override,
-		UseKernelLevel:    useKernel,
-		ReserveBytes:      reserve,
-		AdmitBelowWarn:    c.AdmitBelowWarn,
-		WarnAvailPermille: permille(warnAvail),
-		CritAvailPermille: permille(critAvail),
-		PSIWarn10:         permille(psiWarn),
-		PSICrit10:         permille(psiCrit),
-		WarnDeadlineMS:    durMS(&e, "enforce.warn_deadline", en.WarnDeadline, defWarnDeadline),
-		GraceMS:           durMS(&e, "enforce.grace", en.Grace, defGrace),
-		CriticalGraceMS:   durMS(&e, "enforce.critical_grace", en.CriticalGrace, defCriticalGrace),
-		StepMS:            durMS(&e, "enforce.step", en.Step, defStep),
-		CriticalStepMS:    durMS(&e, "enforce.critical_step", en.CriticalStep, defCriticalStep),
-		RecoverHoldMS:     durMS(&e, "enforce.recover_hold", en.RecoverHold, defRecoverHold),
-		OrphanGraceMS:     durMS(&e, "enforce.orphan_grace", en.OrphanGrace, defOrphanGrace),
-		DefaultClass:      DefaultClass,
+		Mode:                   mode,
+		CapacityBytes:          override,
+		UseKernelLevel:         useKernel,
+		ReserveBytes:           reserve,
+		AdmitBelowWarn:         c.AdmitBelowWarn,
+		WarnAvailPermille:      permille(warnAvail),
+		CritAvailPermille:      permille(critAvail),
+		PSIWarn10:              permille(psiWarn),
+		PSICrit10:              permille(psiCrit),
+		ExhaustHoldMS:          durMS(&e, "pressure.exhaust_hold", c.Pressure.ExhaustHold, defExhaustHold),
+		CompressedWarnPermille: milli(compWarn),
+		CompressedCritPermille: milli(compCrit),
+		SwapDiskCritFreeBytes:  size(&e, "pressure.swap_disk_crit_free", c.Pressure.SwapDiskCritFree, defSwapDiskCritFree, 0, false),
+		WarnDeadlineMS:         durMS(&e, "enforce.warn_deadline", en.WarnDeadline, defWarnDeadline),
+		GraceMS:                durMS(&e, "enforce.grace", en.Grace, defGrace),
+		CriticalGraceMS:        durMS(&e, "enforce.critical_grace", en.CriticalGrace, defCriticalGrace),
+		StepMS:                 durMS(&e, "enforce.step", en.Step, defStep),
+		CriticalStepMS:         durMS(&e, "enforce.critical_step", en.CriticalStep, defCriticalStep),
+		RecoverHoldMS:          durMS(&e, "enforce.recover_hold", en.RecoverHold, defRecoverHold),
+		OrphanGraceMS:          durMS(&e, "enforce.orphan_grace", en.OrphanGrace, defOrphanGrace),
+		DefaultClass:           DefaultClass,
+
+		WarnPressureNotifyOnly: darwin,
 	}
 	if p.GraceMS > 0 && p.CriticalGraceMS > p.GraceMS {
 		e.add("enforce.critical_grace", "%s must not exceed grace %s", units.FormatMS(p.CriticalGraceMS), units.FormatMS(p.GraceMS))

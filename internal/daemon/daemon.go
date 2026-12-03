@@ -182,6 +182,7 @@ type daemon struct {
 	lastMach      platform.Machine
 	haveMach      bool
 	lastAttr      attrib.Result
+	unitGrowth    policy.UnitGrowth
 	lastProcs     []platform.Proc
 	procIdx       map[int]int         // pid -> index in lastProcs
 	owner         map[int]string      // pid -> target key ("j:<id>", "u:<unit key>")
