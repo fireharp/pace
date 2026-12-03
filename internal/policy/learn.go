@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/fireharp/pace/internal/secret"
 )
 
 // Learning defaults, used when the corresponding Params field is <= 0.
@@ -50,7 +52,14 @@ func historyMinSamples(p *Params) int {
 // DeriveKey returns the command signature used for learning when the
 // submitter gave none: the basename of argv[0] plus the first argument that
 // does not start with '-' ("go test ./..." -> "go test", "make -j8" -> "make"),
-// at most MaxKeyLen bytes.
+// at most MaxKeyLen bytes. It never takes a secret: the value after a flag
+// that takes one (secret.ValueFlag: "mysql --password hunter2 db" ->
+// "mysql db") and a NAME=value assignment of a variable named like one
+// (secret.EnvAssign) are skipped. A switch whose name only contains a
+// secret word takes no value, so the subcommand after it stays the key
+// ("codex --dangerously-bypass-approvals-and-sandbox exec ..." -> "codex
+// exec", "psql --no-password mydb" -> "psql mydb"). The key goes into the
+// state and the decision log for days.
 func DeriveKey(argv []string) string {
 	if len(argv) == 0 {
 		return ""
@@ -60,8 +69,19 @@ func DeriveKey(argv []string) string {
 		return ""
 	}
 	base := path.Base(a0)
-	for _, a := range argv[1:] {
-		if a == "" || strings.HasPrefix(a, "-") {
+	for i := 1; i < len(argv); i++ {
+		a := argv[i]
+		if a == "" {
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			// The flag's value is the next element, unless that is a flag.
+			if secret.ValueFlag(a) && i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") {
+				i++
+			}
+			continue
+		}
+		if secret.EnvAssign(a) {
 			continue
 		}
 		return capKey(base + " " + a)

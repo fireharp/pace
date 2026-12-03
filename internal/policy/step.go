@@ -89,6 +89,8 @@ type stepCtx struct {
 
 	capacity, avail int64
 	level, disk     string
+	ladder          string     // the level the pressure ladder acts on (ladderLevel)
+	exh             Exhaustion // with UseKernelLevel, at updatePressure
 	targets         []*target
 }
 
@@ -555,9 +557,34 @@ func (c *stepCtx) unitSample(key string) *UnitSample {
 
 func (c *stepCtx) updatePressure() {
 	c.capacity, c.avail = capacityAvail(c.p, c.in)
-	c.level = memLevel(c.p, c.in)
-	c.disk = diskLevel(c.p, &c.in.Machine)
 	pr := &c.s.Pressure
+	c.level = baseMemLevel(c.p, c.in)
+	c.ladder = c.level
+	c.exh = Exhaustion{Level: proto.LevelNormal}
+	if c.p.UseKernelLevel {
+		c.exh = exhaustion(c.p, pr.ExhaustAnsweredMS, c.in)
+		c.level = maxLevel(c.level, c.exh.Level)
+		if c.exh.Level == proto.LevelCritical {
+			c.ladder = proto.LevelCritical
+		}
+	}
+	c.ladder = pressureEnforcementLevel(c.p, c.ladder)
+	// The critical episode, and its answer, is over after ExhaustHoldMS
+	// without a critical signal: a dip shorter than that keeps the answer.
+	switch {
+	case c.exh.critical():
+		pr.ExhaustCalmMS = 0
+	case pr.ExhaustAnsweredMS > 0:
+		if pr.ExhaustCalmMS == 0 {
+			pr.ExhaustCalmMS = c.now
+		}
+		if c.now-pr.ExhaustCalmMS >= c.p.ExhaustHoldMS {
+			pr.ExhaustAnsweredMS, pr.ExhaustCalmMS = 0, 0
+		}
+	default:
+		pr.ExhaustCalmMS = 0
+	}
+	c.disk = diskLevel(c.p, &c.in.Machine)
 	prev := pr.Level
 	if c.level != prev {
 		pr.Level = c.level
@@ -567,11 +594,21 @@ func (c *stepCtx) updatePressure() {
 			e.Level = c.level
 			e.FreeBytes = proto.I64(nonNeg(c.avail))
 			e.Msg = "memory pressure " + c.level
+			if c.level != proto.LevelNormal && c.exh.Level != proto.LevelNormal {
+				e.Msg += ": " + c.exh.Msg
+			}
 			c.emit(e)
+			if c.p.WarnPressureNotifyOnly && c.level == proto.LevelWarn && levelRank(prev) == 0 {
+				e.Verb, e.Policy, e.Msg = proto.VerbWarn, proto.PolicyPressure, "macOS memory pressure warning"
+				e.Hint = "wait for memory pressure to ease"
+				c.emit(e)
+			}
 		}
 	}
-	if c.level == proto.LevelNormal {
-		if prev != proto.LevelNormal {
+	// Recovery follows the ladder's level. Notification-only warnings let
+	// earlier throttles and freezes unwind while admission stays paused.
+	if c.ladder == proto.LevelNormal {
+		if pr.NormalSinceMS == 0 {
 			pr.NormalSinceMS = c.now
 		}
 	} else {

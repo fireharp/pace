@@ -122,6 +122,12 @@ type darwinBackend struct {
 	// tagsInList makes ListProcs fill Proc.JobTag on first sight of a
 	// non-system process (cached per identity). Default true.
 	tagsInList bool
+
+	// Memory-exhaustion sensing (hoststat_darwin.go).
+	host    *hostStats      // nil if host_statistics64 is unavailable
+	swapDir string          // volume of the swap files, "" if unknown
+	swapVol *swapVolumeStat // statfs of swapDir, nil if unknown
+	notes   memNotes        // kernel critical / low-swap notes, by time
 }
 
 var _ Backend = (*darwinBackend)(nil)
@@ -172,6 +178,10 @@ func newDarwin() (*darwinBackend, error) {
 	}
 	b.mibProcUID = [4]int32{ctlKern, kernProc, kernProcUID, 0}
 	b.mibArgs = [3]int32{ctlKern, kernProcargs2, 0}
+	b.host = newHostStats()
+	b.swapDir = swapVolume()
+	b.swapVol = newSwapVolumeStat(b.swapDir)
+	b.notes.watch()
 	return b, nil
 }
 
@@ -454,7 +464,14 @@ func (b *darwinBackend) SampleMachine(diskPaths []string) (Machine, error) {
 	if err == nil {
 		m.Load1Milli, err = parseLoadavg(buf)
 	}
+	m.CompressedBytes = b.host.compressed()
+	m.SwapDiskFreeBytes = b.swapVol.free()
 	b.mu.Unlock()
+	if m.KernelLevel >= 4 {
+		b.notes.noteCritical(m.NowMS)
+	}
+	m.LowSwapMS = b.notes.lowSwapMS.Load()
+	m.KernelCritMS = b.notes.critMS.Load()
 	if err != nil {
 		return Machine{}, fmt.Errorf("platform/darwin: vm.loadavg: %w", err)
 	}

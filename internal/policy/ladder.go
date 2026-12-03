@@ -64,11 +64,15 @@ func (c *stepCtx) candidates(need, freed int64, counted func(*target) bool) []*t
 		}
 	}
 	minV := c.p.MinVictimBytes
+	prioritiseGrowth := c.prioritiseGrowth()
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if ao, bo := a.overBudget(), b.overBudget(); ao == bo && a.prio == b.prio {
 			if as, bs := a.used < minV, b.used < minV; as != bs {
 				return bs // big before small within a priority
+			}
+			if prioritiseGrowth && a.growth != b.growth {
+				return a.growth > b.growth
 			}
 		}
 		return victimLess(a, b)
@@ -94,6 +98,21 @@ func (c *stepCtx) deficit() int64 {
 	if d < 1 {
 		d = 1
 	}
+	// Critical exhaustion (macOS out of application memory) while avail
+	// still looks fine: free the compressor's excess, not just one byte.
+	if c.level == proto.LevelCritical && c.p.UseKernelLevel {
+		if e := exhaustDeficit(c.p, c.in, c.exh); e > d {
+			d = e
+		}
+	}
+	if c.prioritiseGrowth() {
+		for _, target := range c.targets {
+			if target.growth > 0 && target.used >= c.p.MinVictimBytes {
+				d = max(d, c.in.Machine.TotalBytes/20)
+				break
+			}
+		}
+	}
 	return d
 }
 
@@ -112,7 +131,7 @@ func (c *stepCtx) pressureEvent(t *target, verb string) proto.Event {
 // ---- 8. pressure ladder ----------------------------------------------------
 
 func (c *stepCtx) pressureLadder() {
-	switch c.level {
+	switch c.ladder {
 	case proto.LevelCritical:
 		c.critical()
 	case proto.LevelWarn:
@@ -230,7 +249,10 @@ func (c *stepCtx) emitStage(ev proto.Event, virtual bool, would string) {
 
 // critical: WARN and kill in the same step. Victims are taken in order
 // until their usage (plus everything already terminating) covers the
-// deficit; a new round may start only every CriticalStepMS.
+// deficit; a new round may start only every CriticalStepMS. A round that
+// covers the deficit of critical exhaustion answers it
+// (Pressure.ExhaustAnsweredMS) in enforce mode: one kernel note buys one
+// answer.
 func (c *stepCtx) critical() {
 	if c.hold || c.now < c.s.Pressure.CritNextMS {
 		return
@@ -262,6 +284,11 @@ func (c *stepCtx) critical() {
 	}
 	if chose {
 		c.s.Pressure.CritNextMS = c.now + c.p.CriticalStepMS
+	}
+	// Only a real round answers: a virtual one stopped nothing, and enforce
+	// mode forgets virtual stages (normalizeMode).
+	if c.enforce && freed >= need && c.exh.Level == proto.LevelCritical {
+		c.s.Pressure.ExhaustAnsweredMS = c.now
 	}
 }
 

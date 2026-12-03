@@ -54,6 +54,15 @@ type Params struct {
 	PSIWarn10         int64 `json:"psi_warn10"`          // Linux: some avg10 permille for warn
 	PSICrit10         int64 `json:"psi_crit10"`          // Linux: full avg10 permille for critical
 
+	// macOS memory exhaustion (see Exhaustion); folded in with UseKernelLevel.
+	ExhaustHoldMS          int64 `json:"exhaust_hold_ms,omitempty"`           // a kernel critical / low-swap note counts this long
+	CompressedWarnPermille int64 `json:"compressed_warn_permille,omitempty"`  // warn when the compressor holds this much of RAM
+	CompressedCritPermille int64 `json:"compressed_crit_permille,omitempty"`  // with a recent kernel critical: critical
+	SwapDiskCritFreeBytes  int64 `json:"swap_disk_crit_free_bytes,omitempty"` // swap volume free below this: critical (warn below 2x)
+
+	// WarnPressureNotifyOnly pauses admission at warn without escalating pressure enforcement.
+	WarnPressureNotifyOnly bool `json:"warn_pressure_notify_only,omitempty"`
+
 	BudgetWarnPermille int64 `json:"budget_warn_permille"` // WARN mem_budget at used >= this of budget
 	TolerancePermille  int64 `json:"tolerance_permille"`   // kill immediately when used > budget*(1+tol)
 
@@ -202,7 +211,7 @@ type History struct {
 type Pressure struct {
 	Level         string `json:"level"` // proto.LevelNormal|Warn|Critical
 	SinceMS       int64  `json:"since_ms"`
-	NormalSinceMS int64  `json:"normal_since_ms"`
+	NormalSinceMS int64  `json:"normal_since_ms"` // the ladder's level (ladderLevel) normal since (0 = not normal)
 	CPUHigh       bool   `json:"cpu_high,omitempty"`
 	DiskLow       string `json:"disk_low,omitempty"` // ""|warn|critical
 
@@ -210,6 +219,14 @@ type Pressure struct {
 	CPUNextMS     int64 `json:"cpu_next_ms,omitempty"`     // earliest time to CPU-throttle one more job
 	CritNextMS    int64 `json:"crit_next_ms,omitempty"`    // earliest time for the next critical victim round
 	RecoverNextMS int64 `json:"recover_next_ms,omitempty"` // earliest time for the next thaw/unthrottle
+	// ExhaustAnsweredMS: when a real (enforce-mode) critical round last
+	// covered the deficit of critical exhaustion (0 = not in this critical
+	// episode). Until fresh evidence it counts as warn (see Exhaustion).
+	ExhaustAnsweredMS int64 `json:"exhaust_answered_ms,omitempty"`
+	// ExhaustCalmMS: since when no critical exhaustion signal has held
+	// after an answer (0 = one holds, or no answer). ExhaustHoldMS of calm
+	// ends the episode and forgets the answer.
+	ExhaustCalmMS int64 `json:"exhaust_calm_ms,omitempty"`
 }
 
 // State is everything the policy remembers between steps. Slices are kept
@@ -247,6 +264,8 @@ type UnitSample struct {
 	UsedBytes int64  `json:"used_bytes"`
 	NProcs    int    `json:"nprocs"`
 	CPUMS     int64  `json:"cpu_ms"`
+
+	GrowthBytes int64 `json:"growth_bytes,omitempty"` // increase over a recent footprint sample
 	// PIDs of the group's members (signalled individually in addition to killpg
 	// when the group leader is gone).
 	PIDs []int `json:"pids,omitempty"`
@@ -297,6 +316,8 @@ type Inputs struct {
 	Jobs            []JobSample      `json:"jobs,omitempty"`    // sorted by ID
 	Units           []UnitSample     `json:"units,omitempty"`   // sorted by Key
 	Events          []InEvent        `json:"events,omitempty"`  // arrival order
+
+	UnitGrowthSampled bool `json:"unit_growth_sampled,omitempty"` // growth is known even if every delta is zero
 	// Stale: the machine or process sample could not be refreshed this
 	// tick, so Machine, Jobs and Units are the last good ones. Nothing is
 	// started or escalated on stale data (no new warning of the pressure

@@ -58,6 +58,11 @@ type PressureConfig struct {
 	CritAvailPct float64 `toml:"crit_avail_pct"` // default 7
 	PSIWarnPct   float64 `toml:"psi_warn_pct"`   // Linux some avg10, default 10
 	PSICritPct   float64 `toml:"psi_crit_pct"`   // Linux full avg10, default 5
+	// macOS "out of application memory" (policy.Exhaustion).
+	ExhaustHold      string  `toml:"exhaust_hold"`        // a kernel critical / low-swap note counts this long, default 30s
+	CompressedWarnX  float64 `toml:"compressed_warn_x"`   // warn when the compressor holds this multiple of RAM, default 1.75
+	CompressedCritX  float64 `toml:"compressed_crit_x"`   // critical with a recent kernel critical, default 2.0
+	SwapDiskCritFree string  `toml:"swap_disk_crit_free"` // swap volume free below this makes other memory pressure critical (alone: reported only), default 5G ("0" = off)
 }
 
 type EnforceConfig struct {

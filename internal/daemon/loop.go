@@ -183,6 +183,7 @@ func (d *daemon) runStep(force bool) {
 	}
 	params := d.cfg.Params
 	in.Units = withSmallUnits(params, in, d.lastAttr.SmallUnits)
+	in = d.unitGrowth.Annotate(in)
 	before := d.st
 	next, out, ok := d.safeStep(params, before, in)
 	if !ok {

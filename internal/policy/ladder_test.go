@@ -130,6 +130,51 @@ func TestKernelWarnPicksAtLeastOneVictim(t *testing.T) {
 	noEv(t, o, proto.VerbWarn, "old")
 }
 
+func TestMacMemoryWarningNotifiesAndPausesAdmission(t *testing.T) {
+	m := twoJobs(t, ModeEnforce)
+	m.p.UseKernelLevel = true
+	m.p.WarnPressureNotifyOnly = true
+	m.unit("telegram", 300, m.now+1, 200*MiB)
+	m.mach.KernelLevel = 2
+	m.submit("queued", proto.SubmitRequest{})
+	out := m.tick(100)
+	warnings := evs(out, proto.VerbWarn)
+	if len(warnings) != 1 || warnings[0].Policy != proto.PolicyPressure || warnings[0].Level != proto.LevelWarn || warnings[0].Job != "" || warnings[0].Unit != "" || warnings[0].Next != "" {
+		t.Fatalf("expected one machine-level warning: %+v", warnings)
+	}
+	eq(t, "queued at warn", m.job("queued").State, JobQueued)
+	out = m.run(300, 100)
+	if len(out.Actions) != 0 || len(evs(out, proto.VerbWarn)) != 0 {
+		t.Fatalf("persistent warning should take no action and should not repeat: %+v", out)
+	}
+	eq(t, "still queued", m.job("queued").State, JobQueued)
+
+	m.mach.KernelLevel = 4
+	out = m.tick(100)
+	if len(evs(out, proto.VerbKilled)) != 1 || len(out.Actions) != 1 || out.Actions[0].PGID != 300 || out.Actions[0].Signal != sigTERM {
+		t.Fatalf("critical pressure should still trigger termination: %+v", out)
+	}
+	m.mach.KernelLevel = 2
+	out = m.tick(100)
+	if len(evs(out, proto.VerbWarn)) != 0 {
+		t.Fatalf("de-escalation should not repeat the machine warning: %+v", out)
+	}
+}
+
+func TestMacMemoryWarningReleasesAnExistingPressureFreeze(t *testing.T) {
+	m := twoJobs(t, ModeEnforce)
+	m.p.UseKernelLevel = true
+	m.mach.KernelLevel = 2
+	m.tick(100)
+	m.run(220, 100)
+	eq(t, "legacy pressure freeze", m.job("young").Enf.Stage, StageFrozen)
+	m.p.WarnPressureNotifyOnly = true
+	out := m.run(60, 100)
+	if !hasAct(out.Actions, "young", OpSignalGroup, sigCONT) || len(evs(out, proto.VerbKilled)) != 0 {
+		t.Fatalf("expected the frozen job to resume: %+v", out)
+	}
+}
+
 func TestCriticalWarnAndKillSameStep(t *testing.T) {
 	m := twoJobs(t, ModeEnforce)
 	m.setFree(1 * GiB) // critical (< 1.12G); deficit 1.76G-1G=0.76G -> one victim

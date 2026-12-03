@@ -88,6 +88,7 @@ type target struct {
 	pid    int
 	pgid   int
 	extras []int // pids signalled individually in addition to the group
+	growth int64
 	used   int64
 	budget int64
 	prio   int
@@ -153,6 +154,7 @@ func (c *stepCtx) buildTargets() {
 			t.pgid = 0
 		}
 		if us := c.unitSample(u.Key); us != nil {
+			t.growth = us.GrowthBytes
 			leaderIn := false
 			for _, p := range us.PIDs {
 				if p == u.LeaderPID {

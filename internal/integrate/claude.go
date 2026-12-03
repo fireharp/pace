@@ -215,6 +215,19 @@ func pressureHint(mode, level string) string {
 	return "pace: hint: memory pressure is high; heavy commands will queue or be refused; run them one at a time and avoid parallel builds or test runs"
 }
 
+// exhaustLine names macOS "out of application memory" in the PreToolUse
+// lines while it holds: avail alone can look fine then ("" otherwise).
+func exhaustLine(s proto.Status) string {
+	ex := s.Exhaustion
+	if ex == nil || !ex.Active || ex.Msg == "" {
+		return ""
+	}
+	if ex.Level == proto.LevelCritical {
+		return "pace: OUT OF APPLICATION MEMORY: " + ex.Msg
+	}
+	return "pace: memory nearly exhausted: " + ex.Msg
+}
+
 // heavyLine is the PreToolUse line for a heavy command that runs under
 // pace at warn or critical pressure. Outside observe mode admission is
 // paused at warn and above, so the command waits; observe starts it at once.
@@ -340,9 +353,16 @@ func preToolUse(d HookDeps, nudge bool) error {
 	class, heavy, routed := ClassifyShell(cmd)
 	var lines []string
 	if s, ok := d.status(ctx); ok && (s.Pressure == proto.LevelWarn || s.Pressure == proto.LevelCritical) {
-		lines = append(lines, "pace: "+summary(s), pressureHint(s.Mode, s.Pressure))
+		lines = append(lines, "pace: "+summary(s))
+		if l := exhaustLine(s); l != "" {
+			lines = append(lines, l)
+		}
+		lines = append(lines, pressureHint(s.Mode, s.Pressure))
 		if heavy && (routed || !nudge) {
 			lines = append(lines, heavyLine(s.Mode, class))
+		}
+		if s.Pressure == proto.LevelCritical {
+			lines = append(lines, briefLine(d.paceCmd()))
 		}
 	}
 	if nudge && heavy && !routed {
@@ -664,3 +684,10 @@ func HooksSnippet(h Harness, paceBin string) string {
 // ClaudeSettingsSnippet returns the settings.json fragment that wires the
 // Claude Code hooks to paceBin.
 func ClaudeSettingsSnippet(paceBin string) string { return HooksSnippet(HarnessClaude, paceBin) }
+
+// briefLine (critical pressure only) points at 'pace brief', which writes
+// the evidence of what pace sees as a Markdown brief for a fixing session.
+// The brief itself is too long for every tool call's context.
+func briefLine(pace string) string {
+	return "pace: brief: '" + pace + " brief --at now' prints the evidence (timeline, largest groups, victim order, what enforce mode would do) as a Markdown brief to hand to a session that fixes the cause"
+}

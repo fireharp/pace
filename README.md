@@ -2,6 +2,10 @@
 
 Pace keeps agent builds, tests, browsers, and models from exhausting your machine. It can queue, slow, or stop jobs when resources run low.
 
+<img src="docs/images/pacebar-memory-exhaustion.png" width="510" alt="PaceBar showing critical application memory exhaustion, a queued build, and the termination of a 35 GiB Chrome process group">
+
+*PaceBar rendered with QA data. While a new build waits, Pace stops the Chrome group to relieve critical memory pressure.*
+
 ## Quick setup
 
 One installer for macOS and Linux. It verifies the download and, on a Mac, asks whether you want the PaceBar menu bar app.
@@ -36,7 +40,7 @@ For manual installation, run `mkdir -p ~/.local/bin`, then `install -m 755 <down
 ## How Pace works
 
 - **Admission.** A job starts only when its expected memory footprint fits the current headroom. Otherwise it queues, and pace says why.
-- **Ladder.** pace informs, then warns, then enforces: throttle, then freeze, then kill, always on the whole process group. A warning that is ignored is always followed by enforcement. At critical pressure the warning and the action happen together.
+- **Ladder.** At warning-level memory pressure, macOS notifies and pauses new jobs. Linux can escalate through throttle, freeze and termination. At critical pressure Pace warns and can terminate an eligible process group.
 - **Feedback agents can act on.** Every queue, refusal, warning and kill is one `pace: VERB key=value` stderr line with a hint. A distinct exit code (200 refused, 201 killed, 202 pace error) and JSON status carry the same information.
 - **No exemptions.** Processes started outside pace are watched and enforced too, and they lose first. On Linux pace writes their WARN and KILLED lines to their own stderr, so an agent whose command it kills reads why instead of a bare `Terminated`.
 - **Deterministic.** Each decision is logged with its inputs, and `pace replay` re-runs it.
@@ -70,6 +74,12 @@ Linux uses the same binary, contract and policy as macOS. Only sensing and enfor
 - **Lines for processes outside pace.** Before it warns or kills a process group started outside `pace run`, the daemon writes the WARN or KILLED line and its hint to that group's stderr through `/proc/<pid>/fd/2`: a pipe, a Unix socket or a file, never a terminal (people in terminals see `pace status` or PaceBar). A file gets it when the process appends to it (as Claude Code's Bash tool does) or where the kernel lets pace share the process's own open file (`pidfd_getfd`). The write never blocks and never delays the signal by more than a few milliseconds. `[unmanaged] notify_stderr = false` turns it off; see [docs/CONTRACT.md](docs/CONTRACT.md) section 4. macOS cannot do this.
 - **Throttle without root.** Without CAP_SYS_NICE the throttle raises nice to 10 (`PACE_LINUX_THROTTLE_NICE`), and a user cannot lower it again. `pace status` notes say so, and the THROTTLED line says so in `msg`.
 - **Throttle under a container CPU quota.** In a container with a `cpu.max` quota of fewer CPUs than it may run on (`docker --cpus 2` on an 8-CPU host), nice and `SCHED_IDLE` alone do not reliably slow a job, because they only rank threads that share a CPU. pace does not claim to slow a job there: `pace status` notes explain why the throttle is limited, and, unless a job container caps the job with its own `cpu.max`, the THROTTLED line says `msg="throttle on this machine ... is limited by the container's CPU quota (nice acts per CPU only) ..."`.
+
+### Memory pressure on macOS
+
+Pace checks macOS pressure and paging notifications alongside swap and compressor usage. Under critical pressure with heavy swap use, enforce mode gives large, fast-growing groups priority among eligible targets. The PaceBar panel shows what happened and whether jobs can start again.
+
+Use **Copy brief** in PaceBar or `pace brief --at last-alert` to collect the recent pressure readings and actions. The brief is saved locally, redacts credential-like values, and includes records for `pace replay`.
 
 ## Quickstart
 
@@ -203,15 +213,15 @@ sh tray/macos/install.sh    # ~/Applications/PaceBar.app, started at login (Laun
 PaceBar reads `pace fleet --json` every 10 seconds and only reads; it changes nothing. It works with or without peers.
 
 - **The menu bar** shows one check mark while all is well. When something needs you it becomes a filled capsule that names the machine and the resource, for example `mini MEM` or `mbp DISK`:
-  - amber for a warning: 80 % or more of memory in use, low disk space, a governor WARN (the kernel's pressure level at warn with less in use shows in the panel only);
+  - amber for a warning, including a macOS memory warning, 80% memory use, low disk space, or a governor warning;
   - red for memory pressure at critical, a job about to be killed (`mbp MEM KILL`), and a daemon that does not answer on this Mac (`mbp DOWN`).
 - **Menu bar style** (a setting in the panel): `Status` is the default; `Bars` adds a memory bar per machine and `Text` shows memory in use per machine. Alerts look the same in all three.
 - **The panel** shows, for each machine:
-  - memory in use, headroom and load;
+  - available memory, headroom, load, swap and compressor usage;
   - running and queued jobs;
   - the biggest processes and active warnings;
   - for a stale machine, its last snapshot and why it cannot be reached.
-- **Buttons** open `pace fleet -v --watch` or `pace watch` in Terminal, or the log folder.
+- **Buttons** open details, live events or logs. **Copy brief** copies the incident summary, and **Send to agent** opens it in a supported local agent.
 - **Notifications** (switch them off in the panel) come when memory in use passes 80 % or pressure turns critical, when a daemon stops answering, and for each new governor warning. A peer that cannot be reached is not one of them.
 - **Removing it:** run the same install script with `--uninstall`.
 - **Menu bar managers** such as Ice or Bartender put new icons in their hidden section. Move PaceBar to the visible part once.

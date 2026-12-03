@@ -789,3 +789,30 @@ func TestDescribe(t *testing.T) {
 		t.Error("Describe not deterministic")
 	}
 }
+
+func TestExhaustionKnobs(t *testing.T) {
+	r := mustResolve(t, Default(), 36*G, "darwin", baseEnv())
+	p := r.Params
+	if p.ExhaustHoldMS != 30_000 || p.CompressedWarnPermille != 1750 || p.CompressedCritPermille != 2000 || p.SwapDiskCritFreeBytes != 5*G {
+		t.Fatalf("defaults: hold=%d warn=%d crit=%d swapdisk=%d", p.ExhaustHoldMS, p.CompressedWarnPermille, p.CompressedCritPermille, p.SwapDiskCritFreeBytes)
+	}
+	if d := r.Describe(); !strings.Contains(d, "macOS out of application memory: warn when the compressor holds >= 1.75x RAM") {
+		t.Errorf("describe lacks exhaustion:\n%s", d)
+	}
+	r = mustResolve(t, mustParse(t, "[pressure]\nexhaust_hold = \"1m\"\ncompressed_warn_x = 1.5\ncompressed_crit_x = 2.5\nswap_disk_crit_free = \"0\"\n"), 36*G, "darwin", baseEnv())
+	p = r.Params
+	if p.ExhaustHoldMS != 60_000 || p.CompressedWarnPermille != 1500 || p.CompressedCritPermille != 2500 || p.SwapDiskCritFreeBytes != 0 {
+		t.Fatalf("overrides: hold=%d warn=%d crit=%d swapdisk=%d", p.ExhaustHoldMS, p.CompressedWarnPermille, p.CompressedCritPermille, p.SwapDiskCritFreeBytes)
+	}
+	for _, bad := range []string{
+		"compressed_warn_x = 2.5\ncompressed_crit_x = 2.0",
+		"compressed_warn_x = 0.2",
+		"compressed_crit_x = 1000",
+		"exhaust_hold = \"-1s\"",
+		"swap_disk_crit_free = \"lots\"",
+	} {
+		if _, err := mustParse(t, "[pressure]\n"+bad+"\n").resolve(36*G, "darwin", envOf(baseEnv())); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

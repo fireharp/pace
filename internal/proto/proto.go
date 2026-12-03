@@ -100,6 +100,15 @@ const (
 	LevelCritical = "critical"
 )
 
+// Memory-exhaustion reasons (Status.Exhaustion.Reasons; macOS "out of
+// application memory"). See policy.Exhaustion.
+const (
+	ExhaustLowSwap        = "low_swap"        // the kernel is out of paging space
+	ExhaustSwapDisk       = "swap_disk"       // swap cannot grow: its volume is (nearly) full
+	ExhaustKernelCritical = "kernel_critical" // kernel memory pressure was critical recently
+	ExhaustCompressor     = "compressor"      // the compressor holds a large multiple of RAM
+)
+
 // Event is one governor message. The same content renders as one stderr
 // line (Lines) and as JSON. Optional numeric fields are pointers so that a
 // meaningful zero (free=0) is distinguishable from absent.

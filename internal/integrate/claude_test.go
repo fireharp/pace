@@ -135,6 +135,9 @@ func TestPreToolUse(t *testing.T) {
 	warn.NotAdmittingReasons = []string{"pressure"}
 	crit := warn
 	crit.Pressure = proto.LevelCritical
+	oom := crit
+	oom.Exhaustion = &proto.Exhaustion{Active: true, Level: proto.LevelCritical, Reasons: []string{proto.ExhaustLowSwap},
+		Msg: "macOS is out of application memory (no paging space left)"}
 
 	cases := []struct {
 		name    string
@@ -148,6 +151,7 @@ func TestPreToolUse(t *testing.T) {
 		{"warn heavy", bashPayload("go test ./..."), warn, nil, true, []string{"pace: mode=enforce pressure=warn headroom=1.2G suggested_concurrency=1 admitting=false reasons=pressure", "class=test", "one at a time"}},
 		{"warn light", bashPayload("ls"), warn, nil, true, []string{"pressure=warn"}},
 		{"critical", bashPayload("npm ci"), crit, nil, true, []string{"pressure=critical", "do not start heavy commands", "class=build"}},
+		{"out of application memory", bashPayload("ls"), oom, nil, true, []string{"queued=0\npace: OUT OF APPLICATION MEMORY: macOS is out of application memory (no paging space left)\npace: hint: memory is critical"}},
 		{"daemon down", bashPayload("go build"), proto.Status{}, &UnreachableError{Err: errors.New("x")}, false, nil},
 		{"not bash", `{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{}}`, warn, nil, false, nil},
 		{"garbage", `{{{`, warn, nil, false, nil},
@@ -406,5 +410,23 @@ func TestAgentNoteExitCodesMatchHook(t *testing.T) {
 	want := strings.TrimSuffix(exitCodesText, " ")
 	if !strings.Contains(string(b), want) {
 		t.Errorf("docs/agent-note.md does not contain the hook's exit-code text %q", want)
+	}
+}
+
+// At critical pressure (only) PreToolUse points at 'pace brief'.
+func TestPreToolUseBriefLine(t *testing.T) {
+	for _, c := range []struct {
+		level string
+		want  bool
+	}{{proto.LevelCritical, true}, {proto.LevelWarn, false}} {
+		s := sampleStatus()
+		s.Pressure = c.level
+		var out bytes.Buffer
+		if err := PreToolUse(HookDeps{Stdin: strings.NewReader(bashPayload("ls")), Stdout: &out, Status: statusFn(s, nil)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.String(), "brief --at now"); got != c.want {
+			t.Errorf("%s: brief line %v, want %v: %s", c.level, got, c.want, out.String())
+		}
 	}
 }

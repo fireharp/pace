@@ -143,11 +143,24 @@ func renderStatus(w io.Writer, s proto.Status) {
 		fmt.Fprintf(w, " (kernel level %d)", s.KernelLevel)
 	}
 	fmt.Fprintln(w)
+	renderExhaustion(w, s)
 	fmt.Fprintf(w, "memory    capacity %s  avail %s  reserved %s  reserve %s  headroom %s",
 		units.FormatBytes(s.CapacityBytes), units.FormatBytes(s.AvailBytes), units.FormatBytes(s.ReservedBytes),
 		units.FormatBytes(s.ReserveBytes), units.FormatBytes(s.HeadroomBytes))
 	if s.SwapUsedBytes > 0 {
 		fmt.Fprintf(w, "  swap %s", units.FormatBytes(s.SwapUsedBytes))
+		if s.SwapTotalBytes > 0 {
+			fmt.Fprintf(w, " of %s", units.FormatBytes(s.SwapTotalBytes))
+		}
+	}
+	if s.CompressedBytes > 0 {
+		// The ratio is against RAM, as the daemon computes it; an older
+		// daemon sends no ram_bytes, and capacity_bytes is not RAM under
+		// a capacity override, so then the ratio is left out.
+		fmt.Fprintf(w, "  compressed %s", units.FormatBytes(s.CompressedBytes))
+		if s.RAMBytes > 0 {
+			fmt.Fprintf(w, " (%.2fx RAM)", float64(s.CompressedBytes)/float64(s.RAMBytes))
+		}
 	}
 	fmt.Fprintln(w)
 	adm := yesNo(s.Admitting)
@@ -386,5 +399,32 @@ func (c *cli) watch(ctx context.Context, cl *integrate.Client, asJSON, withTime,
 			return exitOK
 		case <-time.After(backoff):
 		}
+	}
+}
+
+// renderExhaustion prints macOS "out of application memory" loudly, above
+// the memory line whose avail figure (reclaimable RAM) can hide it.
+func renderExhaustion(w io.Writer, s proto.Status) {
+	ex := s.Exhaustion
+	if ex == nil {
+		return
+	}
+	if !ex.Active || ex.Level == proto.LevelNormal {
+		// Past, or a signal that adds nothing alone (a nearly full swap
+		// volume): a note, not an alarm.
+		line := ex.Msg
+		if ex.Would != "" {
+			line += "; " + ex.Would
+		}
+		fmt.Fprintf(w, "note      %s\n", line)
+		return
+	}
+	title := "MEMORY EXHAUSTION"
+	if ex.Level == proto.LevelCritical {
+		title = "OUT OF APPLICATION MEMORY"
+	}
+	fmt.Fprintf(w, "!! %s (%s): %s\n", title, ex.Level, ex.Msg)
+	if ex.Would != "" {
+		fmt.Fprintf(w, "!! %s\n", ex.Would)
 	}
 }
