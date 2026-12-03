@@ -93,9 +93,7 @@ func compressorRatio(_ msg: String?) -> String? {
     return String(m[r].dropFirst().dropLast(" RAM)".count))
 }
 
-/// macOS "out of application memory" as the daemon reports it: the
-/// compressor and swap are full while avail (reclaimable RAM) can still
-/// look like a third of memory is free.
+/// Memory pressure and recent kernel signals as reported by the daemon.
 struct Exhaustion: Decodable {
     let active: Bool?
     let level: String?
@@ -127,13 +125,26 @@ extension PaceStatus {
     var exhaustRank: Int {
         guard let ex = exhaustion else { return 0 }
         var r = ex.active == true ? pressureRank(ex.level) : 0
-        if let d = since(ex.lastLowSwapTs), d <= alertHoldSeconds * 1000 { r = 2 }
+        if outOfMemory { r = 2 }
         if let d = since(ex.lastKernelCriticalTs), d <= alertHoldSeconds * 1000 { r = max(r, 1) }
         return r
     }
 
-    /// True when macOS itself says it is (or just was) out of memory.
-    var outOfMemory: Bool { exhaustRank == 2 }
+    /// A paging-space signal confirms out of application memory.
+    var outOfMemory: Bool {
+        guard let ex = exhaustion else { return false }
+        if ex.active == true && ex.reasons?.contains("low_swap") == true { return true }
+        guard let age = since(ex.lastLowSwapTs) else { return false }
+        return (0...alertHoldSeconds * 1000).contains(age)
+    }
+
+    var exhaustTitle: String {
+        if outOfMemory { return "out of application memory" }
+        if pressureRank(pressure) == 2 || exhaustRank == 2 { return "critical memory pressure" }
+        if since(exhaustion?.lastKernelCriticalTs) != nil { return "recent critical memory pressure" }
+        if since(exhaustion?.lastLowSwapTs) != nil { return "recent paging space exhaustion" }
+        return "high memory pressure"
+    }
 
     /// What makes memory exhausted, in short words for a notification
     /// title: the daemon's reasons while exhaustion holds, plus a kernel
@@ -301,7 +312,7 @@ func memAlert(_ s: PaceStatus, rank: Int) -> (title: String, body: String, exhau
     let over = (s.usedShare ?? 0) >= memWarnUsed
     if s.exhaustRank >= rank {
         let causes = s.exhaustCauses
-        let title = (rank == 2 ? "out of application memory" : "memory exhaustion") + (causes.isEmpty ? "" : ": " + causes.joined(separator: ", "))
+        let title = s.exhaustTitle + (causes.isEmpty ? "" : ": " + causes.joined(separator: ", "))
         let body = [s.exhaustBody, over ? usage : ""].filter { !$0.isEmpty }.joined(separator: "\n")
         return (title, body, true)
     }
@@ -527,7 +538,7 @@ final class FleetStore: ObservableObject {
                 for k in fresh { seenWarnings.insert("\(m.name)|ex|" + k) }
                 if notify && !first && !fresh.isEmpty && !exhaustNoted {
                     let causes = s.exhaustCauses
-                    Notifier.shared.post(title: "\(m.name): " + (s.outOfMemory || ex.level == "critical" ? "out of application memory" : "memory exhaustion")
+                    Notifier.shared.post(title: "\(m.name): " + s.exhaustTitle
                                              + (causes.isEmpty ? "" : ": " + causes.joined(separator: ", ")),
                                          body: s.exhaustBody)
                 }
@@ -1053,7 +1064,8 @@ struct MachineCard: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 } else if let ex = s.exhaustion, m.isLive || ex.active == true {
-                    ExhaustionBanner(ex: ex, rank: s.exhaustRank, when: exhaustWhen(s))
+                    ExhaustionBanner(ex: ex, title: s.exhaustTitle,
+                                     rank: max(s.exhaustRank, pressureRank(s.pressure)), when: exhaustWhen(s))
                 }
                 // Out of application memory: RAM, compressor and swap are all
                 // full, whatever share of RAM avail still counts as reclaimable.
@@ -1162,6 +1174,7 @@ struct MachineCard: View {
 /// last said so.
 struct ExhaustionBanner: View {
     let ex: Exhaustion
+    let title: String
     let rank: Int
     let when: String?
 
@@ -1169,8 +1182,7 @@ struct ExhaustionBanner: View {
         let critical = rank >= 2 || ex.level == "critical"
         let tint: Color = critical ? .red : .orange
         VStack(alignment: .leading, spacing: 2) {
-            Label(critical ? "OUT OF APPLICATION MEMORY" : (ex.active == true ? "MEMORY EXHAUSTION" : "MEMORY WAS EXHAUSTED"),
-                  systemImage: "memorychip.fill")
+            Label(title.uppercased(), systemImage: "memorychip.fill")
                 .font(.system(size: 11, weight: .heavy)).foregroundStyle(critical ? Color.white : Color.black.opacity(0.85))
             if let msg = ex.msg, !msg.isEmpty {
                 Text(msg).font(.system(size: 11, weight: .medium))

@@ -7,6 +7,58 @@ import (
 	"github.com/fireharp/pace/internal/proto"
 )
 
+func TestCriticalAllocatedSwapRanksGrowingGroup(t *testing.T) {
+	p := testParams()
+	p.UseKernelLevel = true
+	p.WarnPressureNotifyOnly = true
+	p.RankGrowthAtFullSwap = true
+	in := Inputs{
+		NowMS: 120_000,
+		Machine: platform.Machine{
+			TotalBytes: 36 * GiB, AvailBytes: 9 * GiB, KernelLevel: 4,
+			SwapUsed: 17 * GiB, SwapTotal: 18 * GiB,
+		},
+		Units: []UnitSample{
+			{Key: "browser", PGID: 100, LeaderPID: 100, StartMS: 1, UsedBytes: 17 * GiB, GrowthBytes: 800 * MiB},
+			{Key: "messaging", PGID: 200, LeaderPID: 200, StartMS: 2, UsedBytes: 200 * MiB},
+			{Key: "capture", PGID: 300, LeaderPID: 300, StartMS: 3, UsedBytes: 111 * MiB},
+		},
+	}
+	for _, tc := range []struct {
+		name        string
+		used, total int64
+		level       int
+		want        string
+	}{
+		{"nearly full", 17 * GiB, 18 * GiB, 4, "browser"},
+		{"space remains", 17 * GiB, 20 * GiB, 4, "capture"},
+		{"small allocation", 2 * GiB, 2 * GiB, 4, "capture"},
+		{"unknown allocation", 17 * GiB, 0, 4, "capture"},
+		{"warning", 17 * GiB, 18 * GiB, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := in
+			in.Machine.SwapUsed, in.Machine.SwapTotal = tc.used, tc.total
+			in.Machine.KernelLevel = tc.level
+			_, out := Step(p, State{}, in)
+			if tc.want == "" {
+				if len(out.Actions) != 0 {
+					t.Fatalf("warning should only notify: %+v", out.Actions)
+				}
+				return
+			}
+			if len(out.Actions) != 1 || out.Actions[0].Unit != tc.want || out.Actions[0].Signal != sigTERM {
+				t.Fatalf("expected only %s SIGTERM, got %+v", tc.want, out.Actions)
+			}
+		})
+	}
+	p.RankGrowthAtFullSwap = false
+	_, out := Step(p, State{}, in)
+	if len(out.Actions) != 1 || out.Actions[0].Unit != "capture" {
+		t.Fatalf("old policy logs should still replay the original target: %+v", out.Actions)
+	}
+}
+
 func TestCriticalSwapPressureTargetsGrowingGroup(t *testing.T) {
 	p := testParams()
 	p.UseKernelLevel = true

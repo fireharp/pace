@@ -56,6 +56,15 @@ func sigName(n int) string {
 	return fmt.Sprintf("signal %d", n)
 }
 
+// Current macOS defaults for previews. Exact replay uses the recorded params.
+func previewParams(p policy.Params, in policy.Inputs) policy.Params {
+	if in.Machine.KernelLevel > 0 {
+		p.WarnPressureNotifyOnly = true
+		p.RankGrowthAtFullSwap = true
+	}
+	return p
+}
+
 // whatIfEnforce chains policy.Step over recs (step and heartbeat records in
 // order, all with State and In) in enforce mode.
 func whatIfEnforce(recs []dlog.Record, params func(dlog.Record) *policy.Params) (w WhatIf) {
@@ -78,11 +87,8 @@ func whatIfEnforce(recs []dlog.Record, params func(dlog.Record) *policy.Params) 
 		if p == nil {
 			continue
 		}
-		pp := *p
+		pp := previewParams(*p, *rec.In)
 		pp.Mode = policy.ModeEnforce
-		// Linux samples leave KernelLevel unset. Apply the current macOS
-		// warning policy to older Mac samples in this what-if only.
-		pp.WarnPressureNotifyOnly = pp.WarnPressureNotifyOnly || rec.In.Machine.KernelLevel > 0
 		if !started {
 			s = *rec.State // Step deep-copies its input state
 			started = true

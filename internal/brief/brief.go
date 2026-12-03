@@ -1267,7 +1267,7 @@ func victimOrder(replay []dlog.Record, anchor int, params func(dlog.Record) *pol
 	if p == nil || r.State == nil || r.In == nil {
 		return nil
 	}
-	need, all := policy.PressureOrder(*p, *r.State, *r.In, 1<<20)
+	need, all := policy.PressureOrder(previewParams(*p, *r.In), *r.State, *r.In, 1<<20)
 	vo := &VictimOrder{Seq: r.Seq, TS: r.TS, NeedBytes: need, Total: len(all)}
 	for i, x := range all {
 		if i < limit || x.Chosen || (grower != "" && x.Unit == grower) {
