@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2](https://github.com/fireharp/pace/compare/v0.3.1...v0.3.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* Prioritize large, fast-growing process groups when macOS reports low swap ([c2df407](https://github.com/fireharp/pace/commit/c2df407492bfa6eaa945230c6044e60cc84baecb))
+* Give compressed memory time to drain before targeting other apps ([4b360b5](https://github.com/fireharp/pace/commit/4b360b5c3c1a91566a150bc8443cdd8d1cb4e8bf))
+
 ## [0.3.1](https://github.com/fireharp/pace/compare/v0.3.0...v0.3.1) (2026-12-03)
 
 
