@@ -150,9 +150,9 @@ func TestIncidentIsCritical(t *testing.T) {
 
 	old := p
 	old.ExhaustHoldMS, old.CompressedWarnPermille, old.CompressedCritPermille, old.SwapDiskCritFreeBytes = 0, 0, 0, 0
-	eq(t, "level without exhaustion signals", memLevel(&old, 0, &in), proto.LevelWarn)
+	eq(t, "level without exhaustion signals", memLevel(&old, nil, &in), proto.LevelWarn)
 
-	eq(t, "level", memLevel(&p, 0, &in), proto.LevelCritical)
+	eq(t, "level", memLevel(&p, nil, &in), proto.LevelCritical)
 	ex := ExhaustionOf(p, in)
 	if !reflect.DeepEqual(ex.Reasons, []string{proto.ExhaustKernelCritical, proto.ExhaustCompressor}) {
 		t.Errorf("reasons = %v", ex.Reasons)
@@ -160,18 +160,18 @@ func TestIncidentIsCritical(t *testing.T) {
 	// The kernel's low-swap note alone says it too.
 	in.Machine.KernelCritMS = 0
 	in.Machine.LowSwapMS = T0 - 2_000
-	eq(t, "level from the low-swap note", memLevel(&p, 0, &in), proto.LevelCritical)
+	eq(t, "level from the low-swap note", memLevel(&p, nil, &in), proto.LevelCritical)
 
 	// Without use_kernel_level none of it counts (like the kernel level).
 	p.UseKernelLevel = false
-	eq(t, "level without use_kernel_level", memLevel(&p, 0, &in), proto.LevelNormal)
+	eq(t, "level without use_kernel_level", memLevel(&p, nil, &in), proto.LevelNormal)
 
 	// Once the hold is over and the compressor is below the critical line,
 	// only the warn line is left.
 	p = exhaustParams()
 	in = Inputs{NowMS: T0 + 31_000, Machine: incidentMachine(T0)}
 	in.Machine.NowMS, in.Machine.KernelLevel = T0+31_000, 1
-	eq(t, "level after the hold", memLevel(&p, 0, &in), proto.LevelWarn)
+	eq(t, "level after the hold", memLevel(&p, nil, &in), proto.LevelWarn)
 }
 
 func TestExhaustDeficit(t *testing.T) {
@@ -261,21 +261,22 @@ func TestExhaustionAnswered(t *testing.T) {
 	base := platform.Machine{NowMS: now, TotalBytes: 36 * GiB, AvailBytes: 20 * GiB, KernelLevel: 1,
 		PSIMemSome10: -1, PSIMemFull10: -1, LowSwapMS: now - 2_000}
 	in := Inputs{NowMS: now, Machine: base}
-	eq(t, "unanswered", exhaustion(&p, 0, &in).Level, proto.LevelCritical)
-	ex := exhaustion(&p, now-1_000, &in)
+	eq(t, "unanswered", exhaustion(&p, nil, &in).Level, proto.LevelCritical)
+	pr := &Pressure{ExhaustAnsweredMS: now - 1_000}
+	ex := exhaustion(&p, pr, &in)
 	if ex.Level != proto.LevelWarn || !ex.Answered || !reflect.DeepEqual(ex.Reasons, []string{proto.ExhaustLowSwap}) {
 		t.Fatalf("answered note: %+v", ex)
 	}
-	eq(t, "memory level", memLevel(&p, now-1_000, &in), proto.LevelWarn)
-	eq(t, "ladder level", ladderLevel(&p, now-1_000, &in), proto.LevelNormal)
-	eq(t, "ladder level unanswered", ladderLevel(&p, 0, &in), proto.LevelCritical)
+	eq(t, "memory level", memLevel(&p, pr, &in), proto.LevelWarn)
+	eq(t, "ladder level", ladderLevel(&p, pr, &in), proto.LevelNormal)
+	eq(t, "ladder level unanswered", ladderLevel(&p, nil, &in), proto.LevelCritical)
 
 	in.Machine.LowSwapMS = now - 500 // a newer note
-	eq(t, "newer note", exhaustion(&p, now-1_000, &in).Level, proto.LevelCritical)
+	eq(t, "newer note", exhaustion(&p, pr, &in).Level, proto.LevelCritical)
 
 	in.Machine.LowSwapMS = now - 2_000
 	in.Machine.CompressedBytes = in.Machine.TotalBytes * 21 / 10 // still over the line
-	eq(t, "compressor over its line", exhaustion(&p, now-1_000, &in).Level, proto.LevelCritical)
+	eq(t, "compressor over its line", exhaustion(&p, pr, &in).Level, proto.LevelCritical)
 
 	// The same for a kernel critical note (at the compressor line exactly:
 	// critical, but no excess left to free).
@@ -284,16 +285,16 @@ func TestExhaustionAnswered(t *testing.T) {
 	in.Machine.TotalBytes = 36_000_000_000
 	in.Machine.LowSwapMS, in.Machine.KernelCritMS = 0, now-2_000
 	in.Machine.CompressedBytes = in.Machine.TotalBytes / 1000 * 2000
-	eq(t, "kernel note unanswered", exhaustion(&p, 0, &in).Level, proto.LevelCritical)
-	if ex := exhaustion(&p, now-1_000, &in); ex.Level != proto.LevelWarn || !ex.Answered {
+	eq(t, "kernel note unanswered", exhaustion(&p, nil, &in).Level, proto.LevelCritical)
+	if ex := exhaustion(&p, pr, &in); ex.Level != proto.LevelWarn || !ex.Answered {
 		t.Fatalf("answered kernel note: %+v", ex)
 	}
 	in.Machine.KernelCritMS = now - 100
-	eq(t, "newer kernel note", exhaustion(&p, now-1_000, &in).Level, proto.LevelCritical)
+	eq(t, "newer kernel note", exhaustion(&p, pr, &in).Level, proto.LevelCritical)
 
 	// Below critical there is nothing to answer.
 	in.Machine.KernelCritMS = 0
-	if ex := exhaustion(&p, now-1_000, &in); ex.Level != proto.LevelWarn || ex.Answered {
+	if ex := exhaustion(&p, pr, &in); ex.Level != proto.LevelWarn || ex.Answered {
 		t.Fatalf("compressor warn: %+v", ex)
 	}
 }
@@ -609,7 +610,7 @@ func TestCriticalPlanAtWarn(t *testing.T) {
 	m := exhaustSim(t, ModeObserve)
 	m.mach.KernelCritMS = 0 // compressor alone: warn
 	in := m.inputs()
-	eq(t, "level", memLevel(&m.p, 0, &in), proto.LevelWarn)
+	eq(t, "level", memLevel(&m.p, nil, &in), proto.LevelWarn)
 	pl := CriticalPlanOf(m.p, State{}, in, 3)
 	if len(pl.Next) != 1 || pl.Next[0].Unit != "pg:300" {
 		t.Fatalf("plan = %+v", pl)

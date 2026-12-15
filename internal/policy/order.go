@@ -77,7 +77,7 @@ func criticalOrder(p Params, s State, in Inputs) (need int64, dying, cands []*ta
 	c.capacity, c.avail = capacityAvail(c.p, c.in)
 	c.level, c.ladder = proto.LevelCritical, proto.LevelCritical
 	if c.p.UseKernelLevel {
-		c.exh = exhaustion(c.p, ns.Pressure.ExhaustAnsweredMS, c.in)
+		c.exh = exhaustion(c.p, &ns.Pressure, c.in)
 	}
 	c.buildTargets()
 	c.normalizeMode()

@@ -77,19 +77,19 @@ func thresholds(p *Params, c int64) (warnB, critB int64) {
 // memLevel computes the memory pressure level from the inputs (and the
 // exhaustion answer, see Exhaustion): baseMemLevel, and macOS exhaustion
 // when UseKernelLevel. Admission, status and the pressure INFO lines use it.
-func memLevel(p *Params, answeredMS int64, in *Inputs) string {
+func memLevel(p *Params, pr *Pressure, in *Inputs) string {
 	lvl := baseMemLevel(p, in)
 	if p.UseKernelLevel {
-		lvl = maxLevel(lvl, exhaustion(p, answeredMS, in).Level)
+		lvl = maxLevel(lvl, exhaustion(p, pr, in).Level)
 	}
 	return lvl
 }
 
 // ladderLevel is the level the pressure ladder acts on. Critical exhaustion
 // enforces immediately. A notification-only warning still pauses admission.
-func ladderLevel(p *Params, answeredMS int64, in *Inputs) string {
+func ladderLevel(p *Params, pr *Pressure, in *Inputs) string {
 	lvl := baseMemLevel(p, in)
-	if p.UseKernelLevel && exhaustion(p, answeredMS, in).Level == proto.LevelCritical {
+	if p.UseKernelLevel && exhaustion(p, pr, in).Level == proto.LevelCritical {
 		lvl = proto.LevelCritical
 	}
 	return pressureEnforcementLevel(p, lvl)
@@ -137,12 +137,12 @@ func baseMemLevel(p *Params, in *Inputs) string {
 // memLevel), before any exhaustion answer (so it may say critical where
 // the step says warn). The daemon uses it to decide which unit samples to
 // offer.
-func MemLevel(p Params, in Inputs) string { return memLevel(&p, 0, &in) }
+func MemLevel(p Params, in Inputs) string { return memLevel(&p, nil, &in) }
 
 // LadderLevel is the level the pressure ladder acts on at (p, s, in) (see
 // ladderLevel): below MemLevel when only exhaustion at warn holds.
 func LadderLevel(p Params, s State, in Inputs) string {
-	return ladderLevel(&p, s.Pressure.ExhaustAnsweredMS, &in)
+	return ladderLevel(&p, &s.Pressure, &in)
 }
 
 // diskLevel compares DiskFreeBytes (-1 = unknown) with the thresholds.
@@ -284,7 +284,7 @@ func pauseReasons(p *Params, s *State, level, disk string) []string {
 // anything. The daemon calls it with the state returned by the latest Step
 // and that step's inputs.
 func Assess(p Params, s State, in Inputs) Assessment {
-	return assess(&p, &s, &in, memLevel(&p, s.Pressure.ExhaustAnsweredMS, &in))
+	return assess(&p, &s, &in, memLevel(&p, &s.Pressure, &in))
 }
 
 func assess(p *Params, s *State, in *Inputs, level string) Assessment {

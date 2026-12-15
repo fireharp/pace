@@ -472,6 +472,7 @@ func (c Config) resolve(totalBytes int64, platform string, env getenvFunc) (Reso
 
 		WarnPressureNotifyOnly: darwin,
 		RankGrowthAtFullSwap:   darwin,
+		TrackExhaustRecovery:   darwin,
 	}
 	if p.GraceMS > 0 && p.CriticalGraceMS > p.GraceMS {
 		e.add("enforce.critical_grace", "%s must not exceed grace %s", units.FormatMS(p.CriticalGraceMS), units.FormatMS(p.GraceMS))

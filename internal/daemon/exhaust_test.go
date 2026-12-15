@@ -223,12 +223,12 @@ func TestExhaustionStatusSwapDiskAlone(t *testing.T) {
 }
 
 // One low-swap note, one answer: once the victim is gone the hold stays
-// warn, and would says nothing more is stopped without a new note.
+// warn while pressure stays low.
 func TestExhaustionWouldAnswered(t *testing.T) {
 	for mode, want := range map[string]string{
-		policy.ModeEnforce:  "new jobs wait; pace has stopped enough for this and stops more only on a new kernel note",
-		policy.ModeObserve:  "observe mode only reports: nothing is queued or stopped. Enforce mode would queue new jobs and stop more only on a new kernel note: pace already stopped enough for this in enforce mode",
-		policy.ModeWarnOnly: "warn-only mode: new jobs wait, nothing running is stopped. Enforce mode would stop more only on a new kernel note: pace already stopped enough for this in enforce mode",
+		policy.ModeEnforce:  "new jobs wait; pace has stopped enough for this and stops more only if pressure worsens or recovery stalls",
+		policy.ModeObserve:  "observe mode only reports: nothing is queued or stopped. Enforce mode would queue new jobs and stop more only if pressure worsens or recovery stalls: pace already stopped enough for this in enforce mode",
+		policy.ModeWarnOnly: "warn-only mode: new jobs wait, nothing running is stopped. Enforce mode would stop more only if pressure worsens or recovery stalls: pace already stopped enough for this in enforce mode",
 	} {
 		// Only a real round answers: the note is answered in enforce mode,
 		// then the mode is switched.

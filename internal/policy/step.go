@@ -562,7 +562,7 @@ func (c *stepCtx) updatePressure() {
 	c.ladder = c.level
 	c.exh = Exhaustion{Level: proto.LevelNormal}
 	if c.p.UseKernelLevel {
-		c.exh = exhaustion(c.p, pr.ExhaustAnsweredMS, c.in)
+		c.exh = exhaustion(c.p, pr, c.in)
 		c.level = maxLevel(c.level, c.exh.Level)
 		if c.exh.Level == proto.LevelCritical {
 			c.ladder = proto.LevelCritical
@@ -574,12 +574,17 @@ func (c *stepCtx) updatePressure() {
 	switch {
 	case c.exh.critical():
 		pr.ExhaustCalmMS = 0
+		if c.p.TrackExhaustRecovery && c.exh.Answered && !c.hold && c.in.Machine.CompressedBytes > 0 &&
+			pr.ExhaustBytes-c.in.Machine.CompressedBytes >= max(1, c.p.MinVictimBytes) {
+			pr.ExhaustProgressMS, pr.ExhaustBytes = c.now, c.in.Machine.CompressedBytes
+		}
 	case pr.ExhaustAnsweredMS > 0:
 		if pr.ExhaustCalmMS == 0 {
 			pr.ExhaustCalmMS = c.now
 		}
 		if c.now-pr.ExhaustCalmMS >= c.p.ExhaustHoldMS {
 			pr.ExhaustAnsweredMS, pr.ExhaustCalmMS = 0, 0
+			pr.ExhaustProgressMS, pr.ExhaustBytes = 0, 0
 		}
 	default:
 		pr.ExhaustCalmMS = 0

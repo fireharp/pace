@@ -77,7 +77,7 @@ Linux uses the same binary, contract and policy as macOS. Only sensing and enfor
 
 ### Memory pressure on macOS
 
-Pace checks macOS pressure and paging notifications alongside swap and compressor usage. Under critical pressure with heavy swap use, enforce mode gives large, fast-growing groups priority among eligible targets. The PaceBar panel shows what happened and whether jobs can start again.
+Pace checks macOS pressure and paging notifications alongside swap and compressor usage. When macOS runs out of paging space or reports critical pressure with heavy swap use, enforce mode prioritizes large, fast-growing groups within the same priority class. After covering the deficit, Pace gives compressed memory time to drain before choosing more targets. The PaceBar panel shows what happened and whether jobs can start again.
 
 Use **Copy brief** in PaceBar or `pace brief --at last-alert` to collect the recent pressure readings and actions. The brief is saved locally, redacts credential-like values, and includes records for `pace replay`.
 

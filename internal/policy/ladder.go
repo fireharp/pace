@@ -105,7 +105,7 @@ func (c *stepCtx) deficit() int64 {
 			d = e
 		}
 	}
-	if c.prioritiseGrowth() && c.swapNearRAM() {
+	if c.prioritiseGrowth() && c.in.Machine.KernelLevel >= 4 && c.swapNearRAM() {
 		for _, target := range c.targets {
 			if target.growth > 0 && target.used >= c.p.MinVictimBytes {
 				d = max(d, c.in.Machine.TotalBytes/20)
@@ -289,6 +289,9 @@ func (c *stepCtx) critical() {
 	// mode forgets virtual stages (normalizeMode).
 	if c.enforce && freed >= need && c.exh.Level == proto.LevelCritical {
 		c.s.Pressure.ExhaustAnsweredMS = c.now
+		if c.p.TrackExhaustRecovery {
+			c.s.Pressure.ExhaustProgressMS, c.s.Pressure.ExhaustBytes = c.now, c.in.Machine.CompressedBytes
+		}
 	}
 }
 

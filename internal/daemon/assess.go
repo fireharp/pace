@@ -391,7 +391,7 @@ func exhaustWould(p policy.Params, s policy.State, in policy.Inputs, ex policy.E
 	}
 	// An answer comes only from a real enforce-mode round, so outside
 	// enforce mode it was given before a switch to this mode.
-	answered := "stop more only on a new kernel note: pace already stopped enough for this in enforce mode"
+	answered := "stop more only if pressure worsens or recovery stalls: pace already stopped enough for this in enforce mode"
 	if baseWarn {
 		answered += "; meanwhile it would warn the largest work and stop it if pressure stayed up"
 	}
@@ -444,7 +444,7 @@ func exhaustWould(p policy.Params, s policy.State, in policy.Inputs, ex policy.E
 		if stopping != "" {
 			w += " (" + stopping + ")"
 		}
-		w += " and stops more only on a new kernel note"
+		w += " and stops more only if pressure worsens or recovery stalls"
 		if baseWarn {
 			w += "; meanwhile it warns the largest work and stops it if pressure stays up"
 		}

@@ -61,6 +61,7 @@ func previewParams(p policy.Params, in policy.Inputs) policy.Params {
 	if in.Machine.KernelLevel > 0 {
 		p.WarnPressureNotifyOnly = true
 		p.RankGrowthAtFullSwap = true
+		p.TrackExhaustRecovery = true
 	}
 	return p
 }
