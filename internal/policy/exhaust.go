@@ -39,8 +39,8 @@ import (
 // lower. A critical one is answered once: after a critical round has
 // covered its deficit (Pressure.ExhaustAnsweredMS, enforce mode only), it
 // counts as warn (Answered) until there is fresh evidence: a kernel note
-// newer than the answer, or the compressor still over
-// CompressedCritPermille. The episode, and its answer, ends only after
+// newer than the answer, or compressor excess that stalls or grows.
+// The episode, and its answer, ends only after
 // ExhaustHoldMS without a critical signal, so a signal that flaps across
 // its line gets one answer, not one per crossing.
 type Exhaustion struct {
@@ -54,12 +54,12 @@ type Exhaustion struct {
 
 // ExhaustionOf evaluates the signals in in.Machine at in.NowMS, before any
 // answer (see ExhaustionAt).
-func ExhaustionOf(p Params, in Inputs) Exhaustion { return exhaustion(&p, 0, &in) }
+func ExhaustionOf(p Params, in Inputs) Exhaustion { return exhaustion(&p, nil, &in) }
 
 // ExhaustionAt evaluates the signals in in.Machine at in.NowMS, with the
 // answer recorded in s (see Exhaustion): what a Step from s does with them.
 func ExhaustionAt(p Params, s State, in Inputs) Exhaustion {
-	return exhaustion(&p, s.Pressure.ExhaustAnsweredMS, &in)
+	return exhaustion(&p, &s.Pressure, &in)
 }
 
 // critical: a critical signal holds, answered or not.
@@ -67,7 +67,7 @@ func (ex *Exhaustion) critical() bool {
 	return ex.Level == proto.LevelCritical || ex.Answered
 }
 
-func exhaustion(p *Params, answeredMS int64, in *Inputs) Exhaustion {
+func exhaustion(p *Params, pr *Pressure, in *Inputs) Exhaustion {
 	m := &in.Machine
 	ex := Exhaustion{Level: proto.LevelNormal}
 	var parts []string
@@ -129,10 +129,11 @@ func exhaustion(p *Params, answeredMS int64, in *Inputs) Exhaustion {
 			units.FormatBytes(m.CompressedBytes), ratioX(ratio)))
 	}
 	// One answer per critical episode: more only on fresh evidence.
-	if ex.Level == proto.LevelCritical && answeredMS > 0 {
+	if ex.Level == proto.LevelCritical && pr != nil && pr.ExhaustAnsweredMS > 0 {
+		answeredMS := pr.ExhaustAnsweredMS
 		fresh := (lowSwap && m.LowSwapMS > answeredMS) ||
 			(kcrit != "" && m.KernelCritMS > answeredMS) ||
-			compressorExcess(p, in) > 0
+			(compressorExcess(p, in) > 0 && !pr.recovering(p, in))
 		if !fresh {
 			ex.Level, ex.Answered = proto.LevelWarn, true
 		}
@@ -141,6 +142,18 @@ func exhaustion(p *Params, answeredMS int64, in *Inputs) Exhaustion {
 		ex.Msg = strings.Join(parts, "; ")
 	}
 	return ex
+}
+
+// A group can exit before the compressor drains. Allow two critical
+// intervals from the answer or last meaningful drop. A rebound of at
+// least the growth threshold ends the wait, as does a new kernel note.
+func (pr *Pressure) recovering(p *Params, in *Inputs) bool {
+	if !p.TrackExhaustRecovery || pr.ExhaustProgressMS == 0 || pr.ExhaustBytes <= 0 {
+		return false
+	}
+	drop := pr.ExhaustBytes - in.Machine.CompressedBytes
+	minDrop := max(1, p.MinVictimBytes)
+	return drop >= minDrop || (drop > -significantGrowth && in.NowMS-pr.ExhaustProgressMS < 2*p.CriticalStepMS)
 }
 
 // exhaustDeficit is what a critical-exhaustion victim round must free:

@@ -57,7 +57,7 @@ func TestMemLevel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, in := base()
 			tc.mod(&p, &in)
-			eq(t, "level", memLevel(&p, 0, &in), tc.want)
+			eq(t, "level", memLevel(&p, nil, &in), tc.want)
 		})
 	}
 }

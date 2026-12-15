@@ -62,6 +62,10 @@ type Params struct {
 	// Record this ranking rule in new logs so old decisions still replay exactly.
 	RankGrowthAtFullSwap bool `json:"rank_growth_at_full_swap,omitempty"`
 
+	// TrackExhaustRecovery enables low-swap growth ranking and recovery
+	// tracking. Absent in older decision logs, preserving exact replay.
+	TrackExhaustRecovery bool `json:"track_exhaust_recovery,omitempty"`
+
 	// WarnPressureNotifyOnly pauses admission at warn without escalating pressure enforcement.
 	WarnPressureNotifyOnly bool `json:"warn_pressure_notify_only,omitempty"`
 
@@ -225,6 +229,9 @@ type Pressure struct {
 	// covered the deficit of critical exhaustion (0 = not in this critical
 	// episode). Until fresh evidence it counts as warn (see Exhaustion).
 	ExhaustAnsweredMS int64 `json:"exhaust_answered_ms,omitempty"`
+	// Compressed footprint at the answer or the last substantial drop.
+	ExhaustProgressMS int64 `json:"exhaust_progress_ms,omitempty"`
+	ExhaustBytes      int64 `json:"exhaust_bytes,omitempty"`
 	// ExhaustCalmMS: since when no critical exhaustion signal has held
 	// after an answer (0 = one holds, or no answer). ExhaustHoldMS of calm
 	// ends the episode and forgets the answer.

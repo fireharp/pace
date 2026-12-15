@@ -1,11 +1,14 @@
 package policy
 
 import (
+	"slices"
+
 	"github.com/fireharp/pace/internal/proto"
 	"github.com/fireharp/pace/internal/units"
 )
 
 const growthWindowMS = 60_000
+const significantGrowth = 512 * units.MiB
 
 // UnitGrowth measures footprint increases from the first samples in the
 // current and previous minute. The daemon and historical previews use the
@@ -42,7 +45,7 @@ func (g *UnitGrowth) Annotate(in Inputs) Inputs {
 		if baseline == 0 {
 			baseline = g.current[group.Key]
 		}
-		if growth := group.UsedBytes - baseline; group.UsedBytes >= m.TotalBytes/8 && growth >= 512*units.MiB {
+		if growth := group.UsedBytes - baseline; group.UsedBytes >= m.TotalBytes/8 && growth >= significantGrowth {
 			if !copied {
 				in.Units = append([]UnitSample(nil), in.Units...)
 				copied = true
@@ -61,7 +64,14 @@ func (c *stepCtx) prioritiseGrowth() bool {
 		return false
 	}
 	m := c.in.Machine
-	if m.KernelLevel < 4 || m.TotalBytes <= 0 {
+	if m.TotalBytes <= 0 {
+		return false
+	}
+	// LOW_SWAP can arrive before the sampled kernel level reaches critical.
+	if c.p.TrackExhaustRecovery && c.exh.Level == proto.LevelCritical && slices.Contains(c.exh.Reasons, proto.ExhaustLowSwap) {
+		return true
+	}
+	if m.KernelLevel < 4 {
 		return false
 	}
 	return c.swapNearRAM() || (c.p.RankGrowthAtFullSwap && m.SwapTotal > 0 &&

@@ -58,6 +58,9 @@ func TestDefaultsDarwin(t *testing.T) {
 	C := 36 * G
 	r := mustResolve(t, Default(), C, "darwin", baseEnv())
 	p := r.Params
+	if !p.TrackExhaustRecovery {
+		t.Fatal("macOS recovery tracking disabled")
+	}
 
 	if r.Home != "/Users/tester/Library/Application Support/pace" {
 		t.Errorf("home %q", r.Home)
