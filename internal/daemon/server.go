@@ -17,6 +17,7 @@ import (
 func (d *daemon) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/jobs", d.hSubmit)
+	mux.HandleFunc("POST /v1/jobs/{id}/run-now", d.hRunNow)
 	mux.HandleFunc("POST /v1/jobs/{id}/started", d.hStarted)
 	mux.HandleFunc("POST /v1/jobs/{id}/progress", d.hProgress)
 	mux.HandleFunc("POST /v1/jobs/{id}/exit", d.hExit)

@@ -32,6 +32,7 @@ var (
 // testParams is a 16 GiB simulated machine with realistic defaults.
 func testParams() Params {
 	return Params{
+		AllowSmallAtWarn:      true,
 		Mode:                  ModeEnforce,
 		CapacityBytes:         16 * GiB,
 		ReserveBytes:          2 * GiB,
@@ -313,6 +314,7 @@ func (m *sim) check(in Inputs, ns State, out Output) {
 		t.Fatalf("enforce mode produced would-actions: %+v", out.Would)
 	}
 	// State shape.
+	running := 0
 	seen := map[string]bool{}
 	for i, j := range ns.Jobs {
 		if i > 0 && ns.Jobs[i-1].Seq >= j.Seq {
@@ -327,6 +329,7 @@ func (m *sim) check(in Inputs, ns State, out Output) {
 		}
 		checkWarnings(t, j.Enf)
 		if j.State == JobRunning {
+			running++
 			if prev, ok := m.prevRes[j.ID]; ok && j.ReservedBytes < prev {
 				t.Fatalf("reservation of %s shrank %d -> %d", j.ID, prev, j.ReservedBytes)
 			}
@@ -358,6 +361,10 @@ func (m *sim) check(in Inputs, ns State, out Output) {
 	for _, e := range out.Events {
 		if e.Verb == proto.VerbAdmitted {
 			admitted = true
+			if m.p.Mode != ModeObserve && ns.Pressure.Level == proto.LevelWarn &&
+				(running != 1 || i64(e.NeedBytes) <= 0 || i64(e.NeedBytes) > 256*MiB) {
+				t.Fatalf("invalid warn admission: %s running=%d", e.Line(), running)
+			}
 		}
 	}
 	if admitted && m.p.Mode != ModeObserve {
@@ -365,7 +372,7 @@ func (m *sim) check(in Inputs, ns State, out Output) {
 		if a.HeadroomBytes < 0 {
 			t.Fatalf("admission exceeded headroom: headroom after = %d", a.HeadroomBytes)
 		}
-		if levelRank(a.Level) > 0 || a.DiskLevel == proto.LevelCritical {
+		if a.Level == proto.LevelCritical || a.DiskLevel == proto.LevelCritical {
 			t.Fatalf("admitted while level=%s disk=%s", a.Level, a.DiskLevel)
 		}
 	}

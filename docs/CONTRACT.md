@@ -221,7 +221,7 @@ Some process groups are never a unit, so pace never throttles, freezes or kills 
 | `compressed_bytes` | macOS: what the memory compressor holds, uncompressed, in RAM or swapped out (absent when unknown). `avail_bytes` does not count it |
 | `ram_bytes` | physical memory (absent from older daemons). The compressor ratio is `compressed_bytes` / `ram_bytes`; `capacity_bytes` differs from RAM under a capacity override or a container limit |
 | `exhaustion` | macOS "out of application memory" (`Exhaustion`, below; absent when nothing holds and no kernel note came in the last 15 minutes). It is folded into `pressure` |
-| `admitting`, `not_admitting_reasons` | Whether a new job of the default class would start now, and if not, why (reason values): `disk`, `pressure` (paused), `slots` (the default class has no free slot), `headroom` (no headroom, or a queued job it would wait behind does not fit) |
+| `admitting`, `not_admitting_reasons` | Whether a job that fits can start now. At warn, the automatic exception allows one managed job up to 256 MiB when idle. Reasons: `disk`, `pressure` (paused), `slots` (the default class has no free slot), `headroom` (no headroom, or a queued job it would wait behind does not fit) |
 | `suggested_concurrency`, `suggested_by_class` | How many more heavy jobs fit now, overall and per class |
 | `running`, `queued`, `recent` | Lists of `JobStatus` |
 | `unmanaged` | Largest process groups started outside pace (`UnitStatus`): those of at least `min_victim`, and under memory pressure the smaller ones too |
@@ -302,6 +302,7 @@ HTTP/1.1 and JSON on the socket. The daemon creates a missing socket directory 0
 | `POST /v1/jobs/{id}/started` | `StartedRequest` (`cgroup`: the Linux job container the child was spawned into, if any; the daemon adopts it only when it is its own path for that job) | 204 |
 | `POST /v1/jobs/{id}/progress` | `ProgressRequest` | 204 (heartbeat, about 1 s) |
 | `POST /v1/jobs/{id}/exit` | `ExitRequest` (`oom_kill`, `peak_bytes`: the kernel killed the job at its container's own hard limit) | 204 |
+| `POST /v1/jobs/{id}/run-now` | `{}` | One immediate attempt for a queued job on the receiving daemon. The CLI uses SSH for `--peer NAME`. Returns 200 with `{"ok":true}` on admission or 409 if blocked or no longer queued. |
 | `POST /v1/jobs/{id}/attach` | `AttachRequest` (`last_event_ts`: the ts of the last event the previous stream delivered) | Stream (re-attach after a daemon restart): the job's later events first, then ACCEPTED and what follows |
 | `GET /v1/jobs/{id}` | | `JobStatus` with events; 404 if unknown |
 | `GET /v1/status` | | `Status` |
@@ -373,7 +374,7 @@ Claude Code:
   | `warn-only` | heavy commands will queue or be refused; this mode stops no running job | the same, at critical |
   | `observe` | this mode only reports: heavy commands start at once and nothing is queued, refused or stopped | the same, at critical |
 
-  For a heavy command it adds `pace: this command is heavy (class=…) and will wait for headroom` (admission is paused at `warn` and above), or in `observe` mode `… this mode (observe) starts it at once, so it adds to the pressure`.
+  For a heavy command it adds `pace: this command is heavy (class=…) and will wait for headroom` (small jobs may still start at `warn`), or in `observe` mode `… this mode (observe) starts it at once, so it adds to the pressure`.
 
   At `critical` it also adds `pace: brief: '<pace> brief --at now' prints the evidence … as a Markdown brief to hand to a session that fixes the cause`. It does not add the brief itself.
 

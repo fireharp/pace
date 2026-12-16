@@ -151,6 +151,7 @@ type daemon struct {
 	home, sockPath, logDir, statePath, alertsPath string
 
 	evCh     chan policy.InEvent
+	runNowCh chan runNowReq
 	reloadCh chan reloadReq
 	stopCh   chan struct{} // closed when shutting down
 	stopping atomic.Bool
@@ -228,6 +229,7 @@ func newDaemon(o Options) (*daemon, error) {
 		selfExes: selfExecutables(),
 		allowUID: os.Geteuid(),
 		evCh:     make(chan policy.InEvent, evChanSize),
+		runNowCh: make(chan runNowReq),
 		reloadCh: make(chan reloadReq),
 		stopCh:   make(chan struct{}),
 		loopDone: make(chan struct{}),

@@ -453,6 +453,7 @@ func (c Config) resolve(totalBytes int64, platform string, env getenvFunc) (Reso
 		UseKernelLevel:         useKernel,
 		ReserveBytes:           reserve,
 		AdmitBelowWarn:         c.AdmitBelowWarn,
+		AllowSmallAtWarn:       true,
 		WarnAvailPermille:      permille(warnAvail),
 		CritAvailPermille:      permille(critAvail),
 		PSIWarn10:              permille(psiWarn),

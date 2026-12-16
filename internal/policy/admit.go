@@ -146,13 +146,33 @@ func refuseHint(reason string) string {
 // headroom but is held behind a queued job that does not (no backfill).
 const HintQueuedAhead = "retry after retry_after; larger jobs queued ahead must start first"
 
+// In warn-only mode, simulated pressure actions must not block a manual start.
+func ordinaryWarn(s *State, level string, reasons []string, simulated bool) bool {
+	return level == proto.LevelWarn && s.Pressure.ExhaustAnsweredMS == 0 && (simulated || !pressureActive(s)) &&
+		len(reasons) == 1 && reasons[0] == proto.ReasonPressure
+}
+
+// warnLimit allows one small managed job across all classes. A pressure
+// pause during recovery, or any other simultaneous pause, stays in force.
+func warnLimit(p *Params, s *State, level string, reasons []string, hr int64) int64 {
+	if !p.AllowSmallAtWarn || !ordinaryWarn(s, level, reasons, false) {
+		return 0
+	}
+	for i := range s.Jobs {
+		if s.Jobs[i].State == JobRunning {
+			return 0
+		}
+	}
+	return max(0, min(hr, 256<<20))
+}
+
 // admission decides every queued job, in queue order.
 //
 //   - observe: everything is admitted at once (too_big only logged as INFO).
 //   - too_big: estimate > capacity - reserve -> REFUSED, no retry_after.
 //   - queue deadline passed -> REFUSED reason=queue_timeout.
-//   - paused (disk critical / pressure / optional job warnings): nothing is
-//     admitted; new submissions are refused outright at disk critical.
+//   - paused (disk critical / pressure / optional job warnings): only
+//     the warnLimit exception can start. New submissions are refused outright at disk critical.
 //   - class slots full -> skipped (does not block jobs behind it).
 //   - estimate > headroom -> blocked, and so is every job behind it
 //     (no backfill, so big jobs are not starved by small ones). The
@@ -188,6 +208,7 @@ func (c *stepCtx) admission() {
 	}
 	rem := c.etaTable()
 	reasons := pauseReasons(c.p, c.s, c.level, c.disk)
+	small := warnLimit(c.p, c.s, c.level, reasons, hr)
 	pause := ""
 	if len(reasons) > 0 {
 		pause = reasons[0]
@@ -199,7 +220,14 @@ func (c *stepCtx) admission() {
 		}
 	}
 
-	// Pass 1: refusals that do not depend on the rest of the queue.
+	// Run now takes precedence over queue order, class slots and ordinary
+	// warning pressure. It never carries over to another sample.
+	manual := c.in.RunNow
+	if c.hold || (pause != "" && !ordinaryWarn(c.s, c.level, reasons, c.p.Mode == ModeWarnOnly)) {
+		manual = ""
+	}
+
+	// Pass 1: resolve refusals and reserve the selected job first.
 	limit := maxAdmissible(c.p, c.capacity)
 	var live []int
 	for qpos, i := range order {
@@ -213,6 +241,11 @@ func (c *stepCtx) admission() {
 			c.refuse(j, proto.ReasonTooBig, hr, 0, hint)
 		case j.QueueDeadlineMS > 0 && c.now >= j.QueueDeadlineMS:
 			c.refuse(j, proto.ReasonQueueTimeout, hr, etaFor(rem, qpos+1), HintQueueTimeout)
+		case manual != "" && j.ID == manual && j.EstimateBytes > 0 && j.EstimateBytes <= hr:
+			c.admit(j, hr)
+			hr -= j.EstimateBytes
+			running[j.Class]++
+			small = 0
 		default:
 			live = append(live, i)
 		}
@@ -228,7 +261,7 @@ func (c *stepCtx) admission() {
 		reason := ""
 		behind := false // fits, but held behind a blocked job
 		switch {
-		case pause != "":
+		case pause != "" && (j.EstimateBytes <= 0 || j.EstimateBytes > small):
 			reason = pause
 		case cls.Slots > 0 && running[j.Class] >= cls.Slots:
 			reason = proto.ReasonSlots
@@ -242,6 +275,7 @@ func (c *stepCtx) admission() {
 			c.admit(j, hr)
 			hr -= j.EstimateBytes
 			running[j.Class]++
+			small = 0
 			continue
 		}
 		free := hr - claimed // what is left for it after the blocked jobs ahead

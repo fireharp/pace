@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -376,6 +377,19 @@ func (c *Client) Job(ctx context.Context, id string) (proto.JobStatus, error) {
 	var j proto.JobStatus
 	err := c.do(ctx, http.MethodGet, jobPath(id, ""), nil, &j)
 	return j, err
+}
+
+var jobID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var ErrInvalidJobID = errors.New("invalid job ID")
+
+func ValidJobID(id string) bool { return jobID.MatchString(id) }
+
+// RunNow requests immediate admission of one queued job.
+func (c *Client) RunNow(ctx context.Context, id string) error {
+	if !ValidJobID(id) {
+		return ErrInvalidJobID
+	}
+	return c.do(ctx, http.MethodPost, jobPath(id, "/run-now"), struct{}{}, nil)
 }
 
 // Follow streams every event (GET /v1/events?follow=1), the alert channel.

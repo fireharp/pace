@@ -66,7 +66,10 @@ type Params struct {
 	// tracking. Absent in older decision logs, preserving exact replay.
 	TrackExhaustRecovery bool `json:"track_exhaust_recovery,omitempty"`
 
-	// WarnPressureNotifyOnly pauses admission at warn without escalating pressure enforcement.
+	// Older decision logs omit this flag and pause all admissions at warn.
+	AllowSmallAtWarn bool `json:"allow_small_at_warn,omitempty"`
+
+	// WarnPressureNotifyOnly suppresses escalation at warn.
 	WarnPressureNotifyOnly bool `json:"warn_pressure_notify_only,omitempty"`
 
 	BudgetWarnPermille int64 `json:"budget_warn_permille"` // WARN mem_budget at used >= this of budget
@@ -319,6 +322,7 @@ type InEvent struct {
 
 // Inputs is everything one Step sees. The daemon builds it; it is logged.
 type Inputs struct {
+	RunNow          string           `json:"run_now,omitempty"` // one-shot operator request for a queued job
 	NowMS           int64            `json:"now_ms"`
 	Machine         platform.Machine `json:"machine"`
 	ScopedUsedBytes int64            `json:"scoped_used_bytes"` // sum footprint of in-scope procs (for CapacityBytes)

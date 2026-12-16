@@ -406,11 +406,14 @@ func exhaustWould(p policy.Params, s policy.State, in policy.Inputs, ex policy.E
 		case ex.Answered:
 			return pre + "Enforce mode would queue new jobs and " + answered
 		case baseWarn:
-			return pre + "Enforce mode would queue new jobs and warn the largest work, stopping it if pressure stayed up; if it turned critical, it would " + vp
+			return pre + "Enforce mode would queue jobs over 256 MiB and warn the largest work, stopping it if pressure stayed up; if it turned critical, it would " + vp
 		}
-		return pre + "Enforce mode would queue new jobs and stop nothing at warn; if it turned critical, it would " + vp
+		return pre + "Enforce mode would queue jobs over 256 MiB and stop nothing at warn; if it turned critical, it would " + vp
 	case policy.ModeWarnOnly:
-		const pre = "warn-only mode: new jobs wait, nothing running is stopped. "
+		pre := "warn-only mode: new jobs wait, nothing running is stopped. "
+		if ex.Level == proto.LevelWarn && !ladderCrit && !ex.Answered {
+			pre = "warn-only mode: jobs over 256 MiB wait, nothing running is stopped. "
+		}
 		switch {
 		case ex.Level == proto.LevelCritical:
 			return pre + "Enforce mode would " + vp
@@ -450,9 +453,9 @@ func exhaustWould(p policy.Params, s policy.State, in policy.Inputs, ex policy.E
 		}
 		return w
 	case baseWarn:
-		return "new jobs wait; pace warns the largest work and stops it if pressure stays up (critical: pace will " + vp + ")"
+		return "jobs over 256 MiB wait; pace warns the largest work and stops it if pressure stays up (critical: pace will " + vp + ")"
 	}
-	return "new jobs wait; nothing is stopped at warn (critical: pace will " + vp + ")"
+	return "jobs over 256 MiB wait; nothing is stopped at warn (critical: pace will " + vp + ")"
 }
 
 // victimNames lists victims for a would line ("and more" when cut).

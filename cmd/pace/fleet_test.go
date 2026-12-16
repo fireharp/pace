@@ -280,3 +280,30 @@ func (s *syncBuf) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+func TestRunNowPeer(t *testing.T) {
+	te := newTestEnv(t)
+	sh := fakeSSH(t, te)
+	f := fleet.File{Peers: []fleet.Peer{{Name: ".53", SSH: "remote", Pace: "/opt/p ace"}, {Name: "mini", SSH: "down"}}}
+	if err := fleet.Save(os.Getenv("PACE_FLEET"), f); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sh, []byte(`#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+if [ "$2" = down ]; then echo "job expired" >&2; exit 1; fi
+echo "$2 $3"
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if code := te.run("run-now", "--peer", ".53", "j1-2"); code != 0 || te.out.String() != "remote "+f.Peers[0].Command("run-now", "--", "j1-2")+"\n" {
+		t.Fatalf("route: %d %q %q", code, te.out, te.err)
+	}
+	if code := te.run("run-now", "--peer", "mini", "j1-2"); code != 1 || te.err.String() != "job expired\n" {
+		t.Fatalf("failure: %d %q", code, te.err)
+	}
+	for _, args := range [][]string{{"--peer", "", "j1-2"}, {"--peer", "unknown", "j1-2"}, {"--peer", "mini", "../x"}, {"--peer", "mini", "--config", "x", "j1-2"}} {
+		if code := te.run(append([]string{"run-now"}, args...)...); code != exitUsage {
+			t.Fatalf("%v: %d", args, code)
+		}
+	}
+}

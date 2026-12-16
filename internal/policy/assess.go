@@ -300,7 +300,8 @@ func assess(p *Params, s *State, in *Inputs, level string) Assessment {
 	}
 	a.HeadroomBytes = avail - a.ReservedBytes - a.ReserveBytes
 	reasons := pauseReasons(p, s, a.Level, a.DiskLevel)
-	if p.Mode == ModeObserve {
+	small := warnLimit(p, s, level, reasons, a.HeadroomBytes)
+	if p.Mode == ModeObserve || small > 0 {
 		a.Admitting = true
 	} else {
 		a.Reasons = reasons
@@ -326,6 +327,13 @@ func assess(p *Params, s *State, in *Inputs, level string) Assessment {
 	}
 	a.SuggestedByClass = map[string]int{}
 	suggest := func(cls ClassParams) int {
+		if small > 0 && p.Mode != ModeObserve {
+			est, _ := undeclaredEstimate(p, s, cls, "", c)
+			if est > 0 && est <= small {
+				return 1
+			}
+			return 0
+		}
 		if len(reasons) > 0 || left <= 0 {
 			return 0
 		}
