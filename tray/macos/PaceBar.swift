@@ -4,8 +4,8 @@
 // bar has one quiet sign while all is well and a colored capsule naming the
 // machine and the resource when something needs a person, and the panel lists each machine's memory, headroom, load, jobs, biggest
 // processes and active warnings. Machines that cannot be reached keep their
-// last snapshot (stale), as in `pace fleet`. It only reads: it runs
-// `pace fleet --json` every few seconds and never changes anything.
+// last snapshot (stale), as in `pace fleet`. It polls `pace fleet --json` and lets
+// the user request immediate admission of a queued job on its own machine.
 //
 // Build and install: tray/macos/build.sh, tray/macos/install.sh.
 // Headless checks: PaceBar --dump (prints the parsed view) and
@@ -201,7 +201,13 @@ struct Job: Decodable {
     let usedBytes: Int64?
     let budgetBytes: Int64?
     let stage: String?
-    enum CodingKeys: String, CodingKey { case id, cls = "class", argv, usedBytes, budgetBytes, stage }
+    let estimateBytes: Int64?
+    enum CodingKeys: String, CodingKey { case id, cls = "class", argv, usedBytes, budgetBytes, stage, estimateBytes }
+
+    var command: String {
+        guard let args = argv, let exe = args.first else { return cls ?? id }
+        return ([URL(fileURLWithPath: exe).lastPathComponent] + args.dropFirst()).joined(separator: " ")
+    }
 }
 
 struct Unit: Decodable {
@@ -487,6 +493,33 @@ final class FleetStore: ObservableObject {
         }
     }
 
+    @Published var starting: [String: String] = [:]
+    @Published var runNote: [String: String] = [:]
+    private var refreshPending = false
+
+    func runNow(_ id: String, on machine: Machine) {
+        let name = machine.name
+        guard let pace, problem == nil, starting[name] == nil,
+              let current = machines.first(where: { $0.name == name }),
+              current.isLive, current.target == machine.target, current.isSelf == machine.isSelf,
+              current.status?.pressure != "critical",
+              current.status?.queued?.contains(where: { $0.id == id }) == true else { return }
+        let args = current.isSelf == true ? ["run-now", id] : ["run-now", "--peer", name, id]
+        starting[name] = id
+        runNote[name] = nil
+        Task.detached {
+            let r = runPaceFull(pace, args, timeout: 15)
+            let message = r.status == 0 ? String(decoding: r.out, as: UTF8.self) : r.err
+            let detail = message.split(separator: "\n").first.map(String.init)
+            await MainActor.run {
+                self.runNote[name] = r.status == 0 ? (detail ?? "Admitted " + id) :
+                    id + " · " + (detail ?? "Could not start job")
+                self.starting[name] = nil
+                if self.refreshing { self.refreshPending = true } else { self.refresh() }
+            }
+        }
+    }
+
     func refresh() {
         guard let pace = pace, !refreshing else { return }
         refreshing = true
@@ -502,6 +535,10 @@ final class FleetStore: ObservableObject {
                 self.problem = problem
                 if let f = fleet {
                     self.apply(f.machines)
+                }
+                if self.refreshPending {
+                    self.refreshPending = false
+                    self.refresh()
                 }
             }
         }
@@ -1038,11 +1075,57 @@ func recentOnly(_ s: PaceStatus) -> [PaceEvent] {
     return (s.recentAlerts ?? []).filter { !active.contains($0.key) }
 }
 
+struct MachineQueue: View {
+    let machine: Machine
+    @ObservedObject var store: FleetStore
+    let jobs: [Job]
+    let critical: Bool
+
+    var body: some View {
+        if jobs.count > 3 {
+            ScrollView { rows }.frame(height: 116)
+        } else {
+            rows
+        }
+        if critical && !jobs.isEmpty {
+            Text("Run now is unavailable during critical memory pressure.")
+                .font(.system(size: 11)).foregroundStyle(.red)
+        }
+        if let note = store.runNote[machine.name] {
+            Text(note).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).help(note)
+        }
+    }
+
+    var rows: some View {
+        VStack(spacing: 4) {
+            ForEach(jobs, id: \.id) { job in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(job.command).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        Text([job.cls, job.estimateBytes.map(fmtBytes), job.id].compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }.help(job.command)
+                    Spacer(minLength: 4)
+                    Button(store.starting[machine.name] == job.id ? "Starting…" : "Run now") { store.runNow(job.id, on: machine) }
+                        .buttonStyle(PillButton(color: .accentColor, filled: false)).fixedSize()
+                        .opacity(critical || store.starting[machine.name] != nil || store.problem != nil ? 0.5 : 1)
+                        .disabled(critical || store.starting[machine.name] != nil || store.problem != nil)
+                        .accessibilityLabel("Run now " + job.id + " on " + machine.name)
+                        .help("Start this job ahead of the queue on \(machine.name).")
+                }
+                .padding(.horizontal, 6).frame(height: 36)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+            }
+        }
+    }
+}
+
 struct MachineCard: View {
     let m: Machine
     /// Set on this Mac's card: makes a brief for an agent (to: auto|clipboard).
     var onBrief: ((String) -> Void)? = nil
     var briefNote: String? = nil
+    var queueStore: FleetStore? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1077,6 +1160,9 @@ struct MachineCard: View {
                     Text(vm).font(.system(size: 11)).foregroundStyle(s.exhaustRank > 0 ? Color.orange : Color.secondary)
                 }
                 Text(jobsText(s)).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let queueStore {
+                    MachineQueue(machine: m, store: queueStore, jobs: s.queued ?? [], critical: s.pressure == "critical")
+                }
                 if let top = topText(s) {
                     Text(top).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
@@ -1245,7 +1331,8 @@ struct PanelView: View {
                 Text("Waiting for pace fleet…").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             ForEach(store.machines) { m in
-                MachineCard(m: m, onBrief: m.isSelf == true && m.isLive && store.pace != nil ? { store.sendBrief(to: $0) } : nil, briefNote: store.briefNote)
+                MachineCard(m: m, onBrief: m.isSelf == true && m.isLive && store.pace != nil ? { store.sendBrief(to: $0) } : nil, briefNote: store.briefNote,
+                            queueStore: m.isLive && store.pace != nil && (m.isSelf == true || m.via == "ssh") ? store : nil)
                 Divider()
             }
             if !forImage {

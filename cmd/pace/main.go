@@ -6,6 +6,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fireharp/pace/internal/client"
 	"github.com/fireharp/pace/internal/config"
 	"github.com/fireharp/pace/internal/integrate"
 	"github.com/fireharp/pace/internal/proto"
@@ -62,6 +65,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{"run", "run a command under the governor (admission, budget, feedback)", (*cli).cmdRun, false},
+		{"run-now", "request immediate admission for one queued job", (*cli).cmdRunNow, false},
 		{"status", "show headroom, pressure, jobs and suggested concurrency", (*cli).cmdStatus, false},
 		{"watch", "follow the governor's event feed (the alert channel)", (*cli).cmdWatch, false},
 		{"daemon", "run the governor daemon in the foreground", (*cli).cmdDaemon, false},
@@ -81,6 +85,60 @@ func init() {
 		{"shim-exec", "internal: entry point of PATH shims", (*cli).cmdShimExec, true},
 		{"test-alert-alloc", "internal: the test-alert job", (*cli).cmdTestAlertAlloc, true},
 	}
+}
+
+func (c *cli) cmdRunNow(args []string) int {
+	fs := c.newFlags("run-now", "Usage: pace run-now [--config F | --peer NAME] JOBID\n\nRequest immediate admission for one queued job. Critical pressure still blocks it.\n")
+	var peer string
+	fs.Func("peer", "configured fleet peer", func(name string) error {
+		if name == "" {
+			return errors.New("missing peer name")
+		}
+		peer = name
+		return nil
+	})
+	cfg := fs.String("config", "", "config file (for the socket path)")
+	if code, done := fs.parse(args); done {
+		return code
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(c.stderr, "pace run-now: expected one queued job ID")
+		return exitUsage
+	}
+	if peer != "" {
+		if *cfg != "" || !client.ValidJobID(fs.Arg(0)) {
+			fmt.Fprintln(c.stderr, "pace run-now: --peer requires a valid job ID and cannot be combined with --config")
+			return exitUsage
+		}
+		return c.runNowOn(peer, fs.Arg(0))
+	}
+	socket, err := c.socketFor(*cfg)
+	if err != nil {
+		fmt.Fprintf(c.stderr, "pace run-now: %v\n", err)
+		return exitUsage
+	}
+	cl := client.New(socket)
+	defer cl.CloseIdle()
+	id := fs.Arg(0)
+	err = cl.RunNow(context.Background(), id)
+	if err == nil {
+		fmt.Fprintf(c.stdout, "Admitted %s\n", id)
+		return exitOK
+	}
+	if errors.Is(err, client.ErrInvalidJobID) {
+		fmt.Fprintln(c.stderr, "pace run-now: invalid job ID")
+		return exitUsage
+	}
+	var api *client.APIError
+	if !errors.As(err, &api) {
+		return c.unreachable("run-now", err)
+	}
+	var reply struct{ Error string }
+	if json.Unmarshal([]byte(api.Body), &reply) == nil && reply.Error != "" {
+		err = errors.New(reply.Error)
+	}
+	fmt.Fprintf(c.stderr, "pace run-now: %v\n", err)
+	return exitFail
 }
 
 func lookup(name string) *command {

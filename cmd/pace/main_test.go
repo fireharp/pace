@@ -91,6 +91,13 @@ func startDaemon(t *testing.T, sock string, s proto.Status, events []proto.Event
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(fd.status.Load().(proto.Status))
 	})
+	mux.HandleFunc("POST /v1/jobs/{id}/run-now", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "j7-1" {
+			http.Error(w, `{"error":"job is no longer queued"}`, 409)
+			return
+		}
+		io.WriteString(w, `{"ok":true}`)
+	})
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("id") != "j7" {
 			http.Error(w, "not found", 404)
@@ -129,6 +136,22 @@ func golden(t *testing.T, name, got string) {
 	}
 	if string(want) != got {
 		t.Fatalf("%s mismatch:\n--- got ---\n%s--- want ---\n%s", name, got, want)
+	}
+}
+
+func TestRunNow(t *testing.T) {
+	te := newTestEnv(t)
+	startDaemon(t, te.sock, proto.Status{}, nil)
+	for _, id := range []string{"", "..", "j7/exit", "j7?x", strings.Repeat("x", 65)} {
+		if code := te.run("run-now", id); code != exitUsage {
+			t.Errorf("%q: code %d, want usage", id, code)
+		}
+	}
+	if code := te.run("run-now", "j7-1"); code != exitOK || te.out.String() != "Admitted j7-1\n" {
+		t.Fatalf("run-now: %d %q %q", code, te.out, te.err)
+	}
+	if code := te.run("run-now", "stale"); code != exitFail || te.err.String() != "pace run-now: job is no longer queued\n" {
+		t.Fatalf("stale: %d %q", code, te.err)
 	}
 }
 

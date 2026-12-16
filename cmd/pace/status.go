@@ -164,6 +164,9 @@ func renderStatus(w io.Writer, s proto.Status) {
 	}
 	fmt.Fprintln(w)
 	adm := yesNo(s.Admitting)
+	if s.Admitting && s.Pressure == proto.LevelWarn && s.Mode != "observe" {
+		adm += " (one job up to 256 MiB)"
+	}
 	if !s.Admitting && len(s.NotAdmittingReasons) > 0 {
 		adm += " (" + strings.Join(s.NotAdmittingReasons, ", ") + ")"
 	}

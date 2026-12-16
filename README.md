@@ -40,7 +40,7 @@ For manual installation, run `mkdir -p ~/.local/bin`, then `install -m 755 <down
 ## How Pace works
 
 - **Admission.** A job starts only when its expected memory footprint fits the current headroom. Otherwise it queues, and pace says why.
-- **Ladder.** At warning-level memory pressure, macOS notifies and pauses new jobs. Linux can escalate through throttle, freeze and termination. At critical pressure Pace warns and can terminate an eligible process group.
+- **Ladder.** At warning-level memory pressure, an idle governor can start one job estimated at up to 256 MiB if it fits the headroom. Larger jobs wait. On macOS, Pace also sends a warning. Linux can escalate through throttle, freeze and termination. At critical pressure Pace warns and can terminate an eligible process group.
 - **Feedback agents can act on.** Every queue, refusal, warning and kill is one `pace: VERB key=value` stderr line with a hint. A distinct exit code (200 refused, 201 killed, 202 pace error) and JSON status carry the same information.
 - **No exemptions.** Processes started outside pace are watched and enforced too, and they lose first. On Linux pace writes their WARN and KILLED lines to their own stderr, so an agent whose command it kills reads why instead of a bare `Terminated`.
 - **Deterministic.** Each decision is logged with its inputs, and `pace replay` re-runs it.
@@ -210,7 +210,9 @@ sh tray/macos/build.sh      # dist/PaceBar.app (needs Xcode's swiftc; universal,
 sh tray/macos/install.sh    # ~/Applications/PaceBar.app, started at login (LaunchAgent com.pace.bar)
 ```
 
-PaceBar reads `pace fleet --json` every 10 seconds and only reads; it changes nothing. It works with or without peers.
+PaceBar reads `pace fleet --json` every 10 seconds. On a live machine, click **Run now** beside a queued command to give it one immediate admission attempt. The terminal equivalents are `pace run-now JOBID` locally and `pace run-now --peer NAME JOBID` over SSH. Upgrade the CLI and daemon on each peer first.
+
+Run now skips queue order, class slots and ordinary warning pressure. The job still needs enough headroom after reservations. Critical memory pressure, critical disk limits and recovery pauses still apply. Observe mode starts jobs immediately, so no queue appears.
 
 - **The menu bar** shows one check mark while all is well. When something needs you it becomes a filled capsule that names the machine and the resource, for example `mini MEM` or `mbp DISK`:
   - amber for a warning, including a macOS memory warning, 80% memory use, low disk space, or a governor warning;

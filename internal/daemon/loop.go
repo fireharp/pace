@@ -48,6 +48,8 @@ func (d *daemon) loop(ctx context.Context) {
 				continue // started/progress wait for the next tick
 			}
 			d.runStep(false)
+		case req := <-d.runNowCh:
+			req.result <- d.runNow(req.id)
 		case rr := <-d.reloadCh:
 			if rr.hook != nil {
 				rr.hook(d)
@@ -161,6 +163,10 @@ func jobsWithPendingStarts(jobs []policy.Job, pending []policy.InEvent) []policy
 // runStep samples (unless a fresh sample exists and force is false), runs
 // one policy step over the pending events and carries out its output.
 func (d *daemon) runStep(force bool) {
+	d.runStepFor(force, "")
+}
+
+func (d *daemon) runStepFor(force bool, id string) {
 	if force || !d.haveMach || time.Since(d.lastSampleAt) >= minResampleMS*time.Millisecond {
 		d.sample()
 	}
@@ -173,6 +179,7 @@ func (d *daemon) runStep(force bool) {
 	d.reg.markInLoop(events)
 
 	in := policy.Inputs{
+		RunNow:          id,
 		NowMS:           now,
 		Machine:         d.lastMach,
 		ScopedUsedBytes: d.lastAttr.ScopedUsedBytes,

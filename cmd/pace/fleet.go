@@ -527,3 +527,33 @@ func hostGuard(listenHost string, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// Resolve only configured peers. Never retry a remote admission locally.
+func (c *cli) runNowOn(name, id string) int {
+	f, ok := c.loadFleet()
+	if !ok {
+		return exitUsage
+	}
+	i := f.Find(name)
+	if i < 0 {
+		fmt.Fprintf(c.stderr, "pace run-now: unknown peer %q\n", name)
+		return exitUsage
+	}
+	p := f.Peers[i]
+	ssh := c.env("PACE_FLEET_SSH")
+	if ssh == "" {
+		ssh = "ssh"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	args := fleet.SSHArgs(p, 8*time.Second)
+	args[len(args)-1] = p.Command("run-now", "--", id)
+	out, stderr, code, err := fleet.ExecRunner(ctx, ssh, args...)
+	if err != nil {
+		fmt.Fprintf(c.stderr, "pace run-now: %s: %v\n", name, err)
+		return exitUnreachable
+	}
+	c.stderr.Write(stderr)
+	c.stdout.Write(out)
+	return code
+}

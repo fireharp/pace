@@ -362,6 +362,51 @@ func TestETAFromHistory(t *testing.T) {
 	}
 }
 
+func TestAdmissionSmallJobUnderPressure(t *testing.T) {
+	p := testParams()
+	p.UseKernelLevel = true
+	m := newSim(t, p)
+	m.mach.KernelLevel = 2 // warn with ample headroom
+	m.p.Classes[0].EstimateBytes = 156 * MiB
+	m.tick(100)
+	a := Assess(m.p, m.s, m.lastIn)
+	eq(t, "small slot open", a.Admitting, true)
+	eq(t, "small class", a.SuggestedByClass["build"], 1)
+	eq(t, "large class", a.Suggested, 0)
+	m.submit("large", proto.SubmitRequest{EstimateBytes: 256*MiB + 1})
+	m.submit("first", proto.SubmitRequest{Class: "build", EstimateBytes: 256 * MiB})
+	m.submit("second", proto.SubmitRequest{Class: "test", EstimateBytes: 156 * MiB})
+	o := m.tick(100)
+	eq(t, "over limit", mustEv(t, o, proto.VerbQueued, "large").Reason, proto.ReasonPressure)
+	mustEv(t, o, proto.VerbAdmitted, "first")
+	eq(t, "one across classes", mustEv(t, o, proto.VerbQueued, "second").Reason, proto.ReasonPressure)
+
+	eq(t, "slot taken", Assess(m.p, m.s, m.lastIn).Admitting, false)
+	m.started("first", 100)
+	noEv(t, m.tick(100), proto.VerbAdmitted, "second")
+	m.exit("first", 0)
+	mustEv(t, m.tick(100), proto.VerbAdmitted, "second")
+}
+
+func TestReplayBeforeSmallJobException(t *testing.T) {
+	p := testParams()
+	p.UseKernelLevel, p.AllowSmallAtWarn = true, false
+	m := newSim(t, p)
+	m.mach.KernelLevel = 2
+	m.submit("old", proto.SubmitRequest{EstimateBytes: 156 * MiB})
+	mustEv(t, m.tick(100), proto.VerbQueued, "old")
+	eq(t, "old policy paused", Assess(p, m.s, m.lastIn).Admitting, false)
+}
+
+func TestAdmissionCriticalBlocksEvenTinyJob(t *testing.T) {
+	p := testParams()
+	p.UseKernelLevel = true
+	m := newSim(t, p)
+	m.mach.KernelLevel = 4
+	m.submit("tiny", proto.SubmitRequest{EstimateBytes: 1})
+	eq(t, "critical", mustEv(t, m.tick(100), proto.VerbQueued, "tiny").Reason, proto.ReasonPressure)
+}
+
 func TestAdmissionPausedByPressureUntilRecovered(t *testing.T) {
 	m := newSim(t, testParams())
 	m.admitStart("a", proto.SubmitRequest{EstimateBytes: GiB}, 100, 1*GiB)
@@ -481,4 +526,25 @@ func TestStartedWhileQueuedIsGoverned(t *testing.T) {
 	j := m.job("q")
 	eq(t, "running", j.State, JobRunning)
 	eq(t, "reserved", j.ReservedBytes, GiB)
+}
+
+func TestManualWarnOnlyWithPressureTarget(t *testing.T) {
+	p := testParams()
+	p.Mode, p.UseKernelLevel = ModeWarnOnly, true
+	m := newSim(t, p)
+	m.mach.KernelLevel = 2
+	m.unit("app", 123, T0-1000, GiB)
+	m.submit("chosen", proto.SubmitRequest{EstimateBytes: GiB})
+	mustEv(t, m.tick(100), proto.VerbQueued, "chosen")
+	if !pressureActive(&m.s) {
+		t.Fatal("expected a simulated pressure target")
+	}
+	in := m.lastIn
+	in.Events, in.RunNow = nil, "chosen"
+	in.NowMS++
+	_, out := Step(p, m.s, in)
+	mustEv(t, out, proto.VerbAdmitted, "chosen")
+	in.Machine.KernelLevel = 4
+	_, out = Step(p, m.s, in)
+	noEv(t, out, proto.VerbAdmitted, "chosen")
 }

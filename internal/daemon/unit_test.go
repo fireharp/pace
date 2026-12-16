@@ -378,7 +378,7 @@ func TestDefaultAssess(t *testing.T) {
 	classes := []policy.ClassParams{{Name: "build", EstimateBytes: 2 << 30, Slots: 2}, {Name: "default", EstimateBytes: 1 << 30}}
 	// AdmitBelowWarn: these figures use the plain 1G reserve (the warn-line
 	// reserve is policy's, tested there).
-	base := policy.Params{Mode: policy.ModeEnforce, ReserveBytes: 1 << 30, AdmitBelowWarn: true, WarnAvailPermille: 150, CritAvailPermille: 70, Classes: classes, DefaultClass: "default"}
+	base := policy.Params{AllowSmallAtWarn: true, Mode: policy.ModeEnforce, ReserveBytes: 1 << 30, AdmitBelowWarn: true, WarnAvailPermille: 150, CritAvailPermille: 70, Classes: classes, DefaultClass: "default"}
 	mach := platform.Machine{TotalBytes: 16 << 30, AvailBytes: 10 << 30, KernelLevel: 1}
 	run := func(id, class string, reserved, used int64) policy.Job {
 		return policy.Job{ID: id, Class: class, State: policy.JobRunning, ReservedBytes: reserved, UsedBytes: used}
@@ -414,7 +414,7 @@ func TestDefaultAssess(t *testing.T) {
 		{name: "kernel level ignored when off", in: policy.Inputs{Machine: platform.Machine{TotalBytes: 16 << 30, AvailBytes: 10 << 30, KernelLevel: 4}},
 			capacity: 16 << 30, avail: 10 << 30, headroom: 9 << 30, level: "normal", admitting: true, sugg: 9, build: 2},
 		{name: "psi warn", p: func(p *policy.Params) { p.UseKernelLevel, p.PSIWarn10, p.PSICrit10 = true, 100, 50 }, in: policy.Inputs{Machine: platform.Machine{TotalBytes: 16 << 30, AvailBytes: 10 << 30, PSIMemSome10: 120, PSIMemFull10: 10}},
-			capacity: 16 << 30, avail: 10 << 30, headroom: 9 << 30, level: "warn", admitting: false, reasons: []string{"pressure"}},
+			capacity: 16 << 30, avail: 10 << 30, headroom: 9 << 30, level: "warn", admitting: true},
 		{name: "observe always admits", p: func(p *policy.Params) { p.Mode = policy.ModeObserve }, in: policy.Inputs{Machine: mach}, s: policy.State{Pressure: policy.Pressure{Level: "critical"}},
 			capacity: 16 << 30, avail: 10 << 30, headroom: 9 << 30, level: "critical", admitting: true, sugg: 9, build: 2},
 		{name: "huge headroom capped", in: policy.Inputs{Machine: platform.Machine{TotalBytes: 1 << 40, AvailBytes: 1 << 40}},

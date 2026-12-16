@@ -187,10 +187,10 @@ func TestExhaustionWouldAtWarn(t *testing.T) {
 		kernel int
 		want   string
 	}{
-		{policy.ModeEnforce, 1, "new jobs wait; nothing is stopped at warn (critical: pace will stop python3.12 (pg:300, 7.0G))"},
-		{policy.ModeEnforce, 2, "new jobs wait; pace warns the largest work and stops it if pressure stays up (critical: pace will stop python3.12"},
-		{policy.ModeObserve, 1, "observe mode only reports: nothing is queued or stopped. Enforce mode would queue new jobs and stop nothing at warn; if it turned critical, it would stop python3.12"},
-		{policy.ModeWarnOnly, 1, "warn-only mode: new jobs wait, nothing running is stopped. Enforce mode would stop nothing at warn; if it turned critical, it would stop python3.12"},
+		{policy.ModeEnforce, 1, "jobs over 256 MiB wait; nothing is stopped at warn (critical: pace will stop python3.12 (pg:300, 7.0G))"},
+		{policy.ModeEnforce, 2, "jobs over 256 MiB wait; pace warns the largest work and stops it if pressure stays up (critical: pace will stop python3.12"},
+		{policy.ModeObserve, 1, "observe mode only reports: nothing is queued or stopped. Enforce mode would queue jobs over 256 MiB and stop nothing at warn; if it turned critical, it would stop python3.12"},
+		{policy.ModeWarnOnly, 1, "warn-only mode: jobs over 256 MiB wait, nothing running is stopped. Enforce mode would stop nothing at warn; if it turned critical, it would stop python3.12"},
 	}
 	for _, tc := range cases {
 		p, in := incident(tc.mode)

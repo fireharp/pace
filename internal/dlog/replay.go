@@ -170,6 +170,11 @@ func Replay(files []string, override *policy.Params, out io.Writer) (ReplayRepor
 			rep.Records++
 			if rec.Params != nil {
 				last = rec.Params
+				// Preview builds shipped the exception before logging its flag.
+				switch rec.Version {
+				case "v0.3.2+warn256", "v0.3.2+run-now", "v0.3.2+peer-run-now", "v0.3.2+peer-run-now.2":
+					last.AllowSmallAtWarn = true
+				}
 			}
 			if rec.Kind == KindGap {
 				rep.Gaps++
